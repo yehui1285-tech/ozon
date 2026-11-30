@@ -85,4 +85,9 @@ assert.equal(c.priceAllowed({ ...base, price: '150' }, { ...singleRubOpt, fxRate
 assert.equal(c.priceAllowed({ ...base, price: '100' }, { ...singleRubOpt, fxRate: 12 }), false, '100 CNY * 12 = 1200 RUB < 1300');
 assert.throws(() => c.validateOptions({ targetCount: 10, minPriceRub: '3000', maxPriceRub: '1000' }));
 assert.throws(() => c.validateOptions({ targetCount: 10, minPriceRub: '10000001' }));
+// V1.78: nextPageUrl synthesizes clean page+1 URLs (including China zone & currency_price) up to limit 1000
+assert.equal(c.nextPageUrl('https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500'), 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=2');
+assert.equal(c.nextPageUrl('https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&currency_price=100.000%3B500.000&page=2'), 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&currency_price=100.000%3B500.000&page=3');
+assert.equal(c.nextPageUrl('https://www.ozon.ru/category/tools-123/?page=4'), 'https://www.ozon.ru/category/tools-123/?page=5');
+assert.equal(c.nextPageUrl('https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=1000'), '');
 console.log('Category core URL, pagination, target, price, positive label, identity and risk tests passed.');

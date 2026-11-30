@@ -70,6 +70,15 @@
     const c=category(url),e=category(expected),canonical=canonicalPage(c);if(!canonical||!canonicalPage(e)||!samePage(url,expected)||!c.parsed.searchParams.has('page')||urlRange(c.parsed)!==urlRange(e.parsed))return '';
     return canonical;
   }
+  function nextPageUrl(url){
+    const c=category(url),canonical=canonicalPage(c);
+    if(!canonical)return '';
+    const u=new URL(canonical);
+    const cur=Number(u.searchParams.get('page')||1);
+    if(!Number.isInteger(cur)||cur<1||cur>=1000)return '';
+    u.searchParams.set('page',String(cur+1));
+    return paginationUrl(u.href,canonical);
+  }
   function exactPageUrl(url){return canonicalPage(category(url));}
   function parseUrls(raw,max=20){
     const urls=[],invalid=[],seen=new Set();let duplicateCount=0,overflowCount=0;
@@ -148,5 +157,5 @@
     if(scanner.classifyShippingRisk([product.name,product.category,product.rawRiskText].filter(Boolean).join('\n')).type==='suspected_prohibited')return false;
     return priceAllowed(product,options);
   }
-  scope.OzonCategoryCore=Object.freeze({keyFromUrl,normalizeUrl,samePage,paginationUrl,exactPageUrl,pricePageUrl,rubRange,cnyPageRange,pagePriceRange,parseUrls,validateOptions,priceAllowed,qualifiedProduct,capturedPrice,capturedRubPrice,capturedAnyPrice});
+  scope.OzonCategoryCore=Object.freeze({keyFromUrl,normalizeUrl,samePage,paginationUrl,nextPageUrl,exactPageUrl,pricePageUrl,rubRange,cnyPageRange,pagePriceRange,parseUrls,validateOptions,priceAllowed,qualifiedProduct,capturedPrice,capturedRubPrice,capturedAnyPrice});
 })(globalThis);

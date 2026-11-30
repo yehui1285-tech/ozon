@@ -15,6 +15,7 @@
   const STALL_MS = 90000;
   const CRASH_RECOVER_LIMIT = 3;
   const MEMORY_RECYCLE_LIMIT = 5;
+  const MEMORY_RECYCLE_MIN_GAIN = 30;
   const PENDING_PAGE_REVISIT_LIMIT = 1;
   const STALE_NO_NEW_SKU_MS = 120000;
   const pagePriceRangeOf = options => core.pagePriceRange?.(options) || core.rubRange(options);
@@ -571,6 +572,19 @@
     }
     return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
   }
+  async function completeCatalogEnd(batch, task) {
+    const revisit = nextPendingRevisitPage(task);
+    if (revisit) return beginPendingPageRevisit(batch, task, revisit);
+    const unresolved = allPendingSkus(task);
+    task.unresolvedErpSkus = unresolved;
+    task.unresolvedErpCount = unresolved.length;
+    if (unresolved.length > 0) task.note = `有 ${unresolved.length} 件 ERP 未就绪`;
+    delete task.syntheticPage;
+    diagnosticEvent(batch, 'category_complete', unresolved.length ? `有 ${unresolved.length} 件 ERP 未就绪` : '');
+    task.status = "completed"; task.exhausted = true; delete task.waitSince; delete task.waitReason;
+    await advance(batch);
+    return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
+  }
   async function advance(batch) {
     let next = batch.stores.findIndex(task=>task.status === 'pending');
     if (next < 0) next = batch.stores.findIndex(task=>task.status === 'deferred');
@@ -598,7 +612,7 @@
     const pageNativeHidden=batch.backgroundExperiment?await nativePageHidden(batch.tabId):false;
     const targetPage=pageUrl(task);
     const pagePending=task.pendingByPage?(task.pendingByPage[targetPage]?.skus||[]):(task.pendingSkus||[]);
-    const ack=await bounded(chrome.tabs.sendMessage(batch.tabId,{type:'categoryScanStart',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:targetPage,options:batch.options,observedSkus:task.observedSkus||[],pendingSkus:pagePending,revisitPendingOnly:task.revisitingPendingPage===targetPage,recheckFromTop:!!task.pendingCount&&!task.pendingSkus?.length,pageNativeHidden,hud:hudSummary(batch)}));
+    const ack=await bounded(chrome.tabs.sendMessage(batch.tabId,{type:'categoryScanStart',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:targetPage,options:batch.options,observedSkus:task.observedSkus||[],pendingSkus:pagePending,syntheticPage:task.syntheticPage===true,revisitPendingOnly:task.revisitingPendingPage===targetPage,recheckFromTop:!!task.pendingCount&&!task.pendingSkus?.length,pageNativeHidden,hud:hudSummary(batch)}));
     if(!ack?.ok)throw Error('扫描器未确认启动');
   }
   async function openCurrent(batch, create = false) {
@@ -917,6 +931,7 @@
           if (!batch) return { ok: true, batch: null };
           await stopScanner(batch);
           const active = currentStore(batch);
+          if (active) delete active.syntheticPage;
           if (active?.status === 'scanning') active.status = active.pendingCount || active.observedCount ? 'partial' : 'pending';
           batch.status = m.type === "categoryStop" ? "stopped" : "paused";
           batch.message = m.type === "categoryStop" ? "已停止" : "已暂停";
@@ -982,7 +997,7 @@
             } else await switchTask(batch,batch.resumeIndex);
             return {ok:true,batch:clone(batch),hud:hudSummary(batch)};
           }
-          if (currentStore(batch)) {const task=currentStore(batch);task.status = "scanning";delete task.note;delete task.waitSince;delete task.waitReason;}
+          if (currentStore(batch)) {const task=currentStore(batch);task.status = "scanning";delete task.note;delete task.waitSince;delete task.waitReason;delete task.syntheticPage;}
           batch.status = "running"; batch.message = "继续扫描"; await openCurrent(batch); return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
         case "categoryTaskResume":
         case "categoryTaskSkip":
@@ -993,6 +1008,7 @@
           if (matches.length !== 1) throw Error('未找到唯一的类目卡片');
           const {task,index} = matches[0];
           const active = currentStore(batch);
+          if (active) delete active.syntheticPage;
           if (active?.status === 'scanning') active.status = active.pendingCount || active.observedCount ? 'partial' : 'pending';
           if (m.type === 'categoryTaskResume') {
             if (task.removedFromQueue || ['completed','skipped'].includes(task.status)) throw Error('已完成或已移出队列的类目不能继续');
@@ -1151,7 +1167,7 @@
             const oldPageUrl=pageUrl(task);
             const preservedCount=Number(task.pendingByPage?.[oldPageUrl]?.skus?.length||0);
             const oldTab=batch.tabId==null?null:await chrome.tabs.get(batch.tabId).catch(()=>null);
-            task.visitedPages.push(oldPageUrl); task.pageUrl = nextUrl;if(hasPagePrice(batch.options))task.pagePriceStatus='pending';delete task.revisitingPendingPage;delete task.lastRecycleErpReadyCount;task.zeroGainRecycleCount=0;syncPendingByPage(task,null,null);task.crashRecoveryCount=0;task.memoryRecycleCount=0;batch.noResponseCount=0;delete task.waitSince;delete task.waitReason; if(preservedCount>0)diagnosticEvent(batch,'pending_preserved_on_paginate',`保留上一页 ${preservedCount} 件待复查 SKU`); phase(batch,'waiting',preservedCount>0?`已保留上一页 ${preservedCount} 件待复查 SKU，继续扫描下一页`:'继续扫描下一页'); await stopScanner(batch); diagnosticEvent(batch,'tab_recycled','翻页重建标签页释放内存'); batch.attemptId=uuid();batch.watchdogSince=now();batch.recoveryAttempts=0;const fresh=await replaceTaskTab(batch,nextUrl,oldTab);await enableFocusExperiment(batch);await save(batch);
+            task.visitedPages.push(oldPageUrl); task.pageUrl = nextUrl;if(hasPagePrice(batch.options))task.pagePriceStatus='pending';delete task.revisitingPendingPage;delete task.lastRecycleErpReadyCount;task.zeroGainRecycleCount=0;task.syntheticPage=m.syntheticPagination===true;syncPendingByPage(task,null,null);task.crashRecoveryCount=0;task.memoryRecycleCount=0;batch.noResponseCount=0;delete task.waitSince;delete task.waitReason; if(preservedCount>0)diagnosticEvent(batch,'pending_preserved_on_paginate',`保留上一页 ${preservedCount} 件待复查 SKU`); phase(batch,'waiting',preservedCount>0?`已保留上一页 ${preservedCount} 件待复查 SKU，继续扫描下一页`:'继续扫描下一页'); await stopScanner(batch); diagnosticEvent(batch,'tab_recycled',m.syntheticPagination===true?'无限流主动切下一页释放内存':'翻页重建标签页释放内存'); batch.attemptId=uuid();batch.watchdogSince=now();batch.recoveryAttempts=0;const fresh=await replaceTaskTab(batch,nextUrl,oldTab);await enableFocusExperiment(batch);await save(batch);
             const liveTab=await chrome.tabs.get(fresh.id).catch(()=>null);
             if(liveTab?.status==='complete'&&pageMatches(liveTab.url,task)&&!liveTab.pendingUrl&&!liveTab.frozen&&!liveTab.discarded){
               try{await startScanner(batch,task);}catch{await waitStatus(batch,'新采集页等待读取器响应，正在自动检查。');}
@@ -1177,14 +1193,17 @@
           if (m.reason === 'memory_recycle') {
             const currentErpReady = Number(task.erpReadyCount) || 0;
             const prevRecycleErpReady = Number(task.lastRecycleErpReadyCount);
-            if (Number.isFinite(prevRecycleErpReady) && prevRecycleErpReady > 0 && currentErpReady <= prevRecycleErpReady) {
+            const erpGain = currentErpReady - prevRecycleErpReady;
+            if (Number.isFinite(prevRecycleErpReady) && prevRecycleErpReady > 0 && erpGain < MEMORY_RECYCLE_MIN_GAIN) {
               task.zeroGainRecycleCount = (Number(task.zeroGainRecycleCount) || 0) + 1;
               await stopScanner(batch);
-              delete task.waitSince; delete task.waitReason;
+              delete task.waitSince; delete task.waitReason; delete task.syntheticPage;
               task.status = 'partial'; batch.status = 'paused';
-              task.note = `同页内存重建后无新增 ERP 就绪商品（已就绪 ${currentErpReady} 件），单页无限流已达内存上限，已保留进度`;
+              task.note = erpGain <= 0
+                ? `同页内存重建后无新增 ERP 就绪商品（已就绪 ${currentErpReady} 件），单页无限流已达内存上限，已保留进度`
+                : `同页内存重建后仅新增 ${erpGain} 件 ERP 就绪商品（不足 ${MEMORY_RECYCLE_MIN_GAIN} 件，已就绪 ${currentErpReady} 件），单页无限流已达内存上限，已保留进度`;
               batch.message = `${task.note}；建议添加价格区间缩小单页商品量，或跳过此类目。`;
-              diagnosticEvent(batch, 'memory_recycle_no_progress', task.note);
+              diagnosticEvent(batch, erpGain <= 0 ? 'memory_recycle_no_progress' : 'memory_recycle_low_progress', task.note);
               await save(batch);
               await notifyHud(batch);
               return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
@@ -1223,16 +1242,7 @@
             return {ok:true,batch:clone(batch)};
           }
           if (m.complete === true && m.reason === "visible_catalog_end" && !effectivelyHidden) {
-            const revisit = nextPendingRevisitPage(task);
-            if (revisit) return beginPendingPageRevisit(batch, task, revisit);
-            const unresolved = allPendingSkus(task);
-            task.unresolvedErpSkus = unresolved;
-            task.unresolvedErpCount = unresolved.length;
-            if (unresolved.length > 0) task.note = `有 ${unresolved.length} 件 ERP 未就绪`;
-            diagnosticEvent(batch,'category_complete', unresolved.length ? `有 ${unresolved.length} 件 ERP 未就绪` : '');
-            task.status = "completed"; task.exhausted = true; delete task.waitSince; delete task.waitReason;
-            await advance(batch);
-            return {ok:true,batch:clone(batch),hud:hudSummary(batch)};
+            return completeCatalogEnd(batch, task);
           } else { await stopScanner(batch);delete task.waitSince;delete task.waitReason;task.status = "partial";batch.status = "paused";const verificationWhy={http_denied:'检测到站点访问受限（HTTP 状态提示），需人工检查',access_restricted:'检测到站点访问受限，需人工检查',security_prompt:'检测到站点安全验证，需人工完成',login_required:'页面要求登录，请在采集页人工处理'};
             const activeRange=pagePriceRangeOf(batch.options);
             const expectedCurrency=activeRange?.currency==='CNY'?'人民币（¥）':'卢布（₽）';
@@ -1306,6 +1316,18 @@
       if (batch.status !== "running") return;
       if (info?.status !== "complete") return;
       const task = currentStore(batch);
+      if (task?.syntheticPage === true && core.samePage(tab?.url || "", task.url)) {
+        const actualUrl = core.exactPageUrl(tab?.url || ""), expectedUrl = pageUrl(task);
+        if (actualUrl && expectedUrl) {
+          const actualPage = Number(new URL(actualUrl).searchParams.get('page') || 1);
+          const expectedPage = Number(new URL(expectedUrl).searchParams.get('page') || 1);
+          if (actualPage < expectedPage) {
+            diagnosticEvent(batch, 'synthetic_page_end', `page=${expectedPage} 已回退至 page=${actualPage}，判定类目到底`);
+            await completeCatalogEnd(batch, task);
+            return;
+          }
+        }
+      }
       if (!task || !pageMatches(tab?.url || "", task)) { diagnosticEvent(batch,'tab_left_task');batch.status = "paused"; batch.message = navigationMismatch(batch,task); await stopScanner(batch); await save(batch); return; }
       try {
         await protectTab(tabId);

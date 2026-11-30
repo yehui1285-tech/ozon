@@ -6,6 +6,7 @@
   const FORCE_NEXT_PAGE_SCROLLS = 65;
   const REVISIT_MAX_SCROLLS = FORCE_NEXT_PAGE_SCROLLS + 20;
   const FORCE_NEXT_PAGE_SKUS = 180;
+  const SYNTHETIC_NEXT_PAGE_SKUS = 108;
   const MEMORY_RECYCLE_RATIO = 0.85;
   const MEMORY_RECYCLE_BYTES = 1800 * 1024 * 1024;
   const FAST_SKIP_SETTLE_MS = 700;
@@ -385,7 +386,7 @@
     return href || '';
   }
   function createReader(doc, core) { return { read: (url, options, list=pickList(doc), skipSkus=null) => readCards(list, core, url, options, skipSkus), next: (url) => pagination(doc, core, url), pickList: () => pickList(doc) }; }
-  globalScope.OzonCategoryScanner = Object.freeze({ createReader, readCards, pickList, confirmPagePrice, confirmRubPrice, detectCurrencyMismatch, detectNonRubCurrency, pruneScrolledCards, MAX_SAMPLES, MAX_SCROLLS, PROACTIVE_NEXT_PAGE_SCROLLS, PROACTIVE_NEXT_PAGE_SKUS, FORCE_NEXT_PAGE_SCROLLS, REVISIT_MAX_SCROLLS, FORCE_NEXT_PAGE_SKUS, FAST_SKIP_SETTLE_MS, FAST_SKIP_SCROLL_RATIO, NORMAL_SCROLL_RATIO, VIEWPORT_POLL_MS, VIEWPORT_ERP_MAX_WAIT_MS, WHOLE_VIEWPORT_ERP_PAUSE_MS, BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS, STALE_NO_NEW_SKU_MS });
+  globalScope.OzonCategoryScanner = Object.freeze({ createReader, readCards, pickList, confirmPagePrice, confirmRubPrice, detectCurrencyMismatch, detectNonRubCurrency, pruneScrolledCards, MAX_SAMPLES, MAX_SCROLLS, PROACTIVE_NEXT_PAGE_SCROLLS, PROACTIVE_NEXT_PAGE_SKUS, FORCE_NEXT_PAGE_SCROLLS, REVISIT_MAX_SCROLLS, FORCE_NEXT_PAGE_SKUS, SYNTHETIC_NEXT_PAGE_SKUS, FAST_SKIP_SETTLE_MS, FAST_SKIP_SCROLL_RATIO, NORMAL_SCROLL_RATIO, VIEWPORT_POLL_MS, VIEWPORT_ERP_MAX_WAIT_MS, WHOLE_VIEWPORT_ERP_PAUSE_MS, BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS, STALE_NO_NEW_SKU_MS });
 
   const core = globalScope.OzonCategoryCore;
   if (!core || !globalScope.chrome?.runtime?.onMessage || !core.exactPageUrl(globalScope.location?.href || '') || globalScope.__ozonCategoryListenerInstalled) return;
@@ -595,8 +596,18 @@
   async function scan(msg,run) {
     const baseUrl = core.normalizeUrl(msg.categoryUrl);
     const url = core.exactPageUrl(globalScope.location.href);
-    if (!core.samePage(globalScope.location.href, baseUrl) || !url || url!==msg.categoryUrl) return done(msg, false, 'wrong_category_page');
+    const isSyntheticPage = msg.syntheticPage === true;
     const reader = createReader(globalScope.document, core), sent=new Set(),observed = new Set(msg.observedSkus||[]),pending=new Set(msg.pendingSkus||[]);
+    if (!core.samePage(globalScope.location.href, baseUrl) || !url || url!==msg.categoryUrl) {
+      if (isSyntheticPage && core.samePage(globalScope.location.href, baseUrl) && url) {
+        const expectedPage = Number(new URL(msg.categoryUrl).searchParams.get('page') || 1);
+        const actualPage = Number(new URL(url).searchParams.get('page') || 1);
+        if (actualPage < expectedPage) return done(msg, true, 'visible_catalog_end', '', '', [...pending]);
+      }
+      return done(msg, false, 'wrong_category_page');
+    }
+    const initialKnownSkus = new Set([...(msg.observedSkus||[]), ...(msg.pendingSkus||[])]);
+    const tabDiscoveredSkus = new Set(), tabNewDiscoveredSkus = new Set();
     const sentObserved = new Set(msg.observedSkus||[]), sentDiscovered = new Set(), sentErpReady = new Set(), sentLabelHit = new Set(), sentDecisions = new Map();
     let scrolls = 0, stable = 0, bottomStable = 0, lastHeight = -1, noListPolls = 0,ambiguousPolls=0,reviewPasses=0,bottomSince=0,previousHidden=hidden(),zeroNewObserved=0,pageNewObserved=0;
     let recheckFromTop=!!msg.recheckFromTop;
@@ -636,6 +647,7 @@
       const result=reader.read(url,msg.options||{},list,observed);
       const endMarker = list?.querySelector?.('[data-testid*="no-more"], [data-testid="end-of-list"], [data-testid="catalog-list-end"]');
       if(!list||(!result.available&&!visible(endMarker))){
+        if(isSyntheticPage&&!pageHidden&&noListPolls>=8)return done(msg,true,'visible_catalog_end','','',[...pending]);
         if(noListPolls>=LIST_WAIT_POLLS&&!pageHidden)return done(msg,false,'catalog_list_unavailable','','',[...pending]);
         if(noListPolls>=LIST_WAIT_POLLS)noListPolls=0;
         if(noListPolls%5===0){const ack=await reportWait('catalog_loading');if(waitStopped(ack))return;}
@@ -643,6 +655,7 @@
         await wait(pageHidden?BACKGROUND_SETTLE_MS:LIST_WAIT_MS);sample--;continue;
       }
       noListPolls = 0;
+      for(const sku of result.discoverSkus||[]){tabDiscoveredSkus.add(sku);if(!initialKnownSkus.has(sku))tabNewDiscoveredSkus.add(sku);}
       const newObserved=result.observedSkus.some(sku=>!observed.has(sku));
       for(const sku of result.pendingSkus)if(!observed.has(sku))pending.add(sku);
       for(const sku of result.observedSkus){observed.add(sku);pending.delete(sku)}
@@ -734,12 +747,26 @@
         if(pending.size)return done(msg,false,'pending_cards','','',[...pending]);
         return nextUrl?done(msg,false,'next_page_available',nextUrl,'',[...pending]):done(msg,true,'visible_catalog_end','','',[...pending]);
       }
+      if(isSyntheticPage&&!revisitPendingOnly&&!pageHidden&&confirmedBottom&&stable>=5&&!nextUrl&&tabNewDiscoveredSkus.size===0){
+        return done(msg,true,'visible_catalog_end','','',[...pending]);
+      }
       const softPaginate = !revisitPendingOnly && pending.size===0 && (scrolls>=PROACTIVE_NEXT_PAGE_SCROLLS || pageNewObserved>=PROACTIVE_NEXT_PAGE_SKUS);
       const highMemory = isMemoryHigh();
+      const syntheticPaginate = !revisitPendingOnly && (tabDiscoveredSkus.size>=SYNTHETIC_NEXT_PAGE_SKUS || highMemory);
       const forcePaginate = !revisitPendingOnly && (scrolls>=FORCE_NEXT_PAGE_SCROLLS || pageNewObserved>=FORCE_NEXT_PAGE_SKUS || highMemory);
-      if(softPaginate || forcePaginate){
+      if(softPaginate || forcePaginate || syntheticPaginate){
         const earlyNextUrl=reader.next(url);
         if(earlyNextUrl)return done(msg,false,'next_page_available',earlyNextUrl,'',[...pending]);
+        if(syntheticPaginate){
+          const syntheticNextUrl=core.nextPageUrl?.(url)||'';
+          if(syntheticNextUrl){
+            if(isSyntheticPage&&tabNewDiscoveredSkus.size===0){
+              if(!pageHidden)return done(msg,true,'visible_catalog_end','','',[...pending]);
+            }else{
+              return done(msg,false,'next_page_available',syntheticNextUrl,'',[...pending],{syntheticPagination:true});
+            }
+          }
+        }
         if(highMemory)return done(msg,false,'memory_recycle','','',[...pending]);
       }
       // Hidden lazy-loaded lists can stop briefly at the current document end.
@@ -774,11 +801,11 @@
     }
     return done(msg, false, 'scan_bound_reached','','',[...pending]);
   }
-  function done(msg, complete, reason, nextUrl = '', verification = '', pendingSkus = null) {
+  function done(msg, complete, reason, nextUrl = '', verification = '', pendingSkus = null, extra = null) {
     const requested = core.exactPageUrl(msg.categoryUrl);
     const doneNote=reason==='next_page_available'?'正在翻至下一页…':reason==='pending_revisit_done'?(complete?'原页待复查商品已完成':'原页回查结束，仍有 ERP 未就绪'):reason==='erp_not_loading'?'毛子 ERP 持续未加载，已保留进度并暂停':complete?'本类目已扫到底':'扫描已暂停';
     updateCategoryHud({statusText:doneNote});
-    const result = { type: 'categoryPageDone', batchId: msg.batchId, attemptId: msg.attemptId, categoryUrl: requested, ...(nextUrl ? { nextUrl } : {}), ...(verification?{verificationDetail:verification}:{}), ...(Array.isArray(pendingSkus)?{pendingSkus}:{}), complete, reason };
+    const result = { type: 'categoryPageDone', batchId: msg.batchId, attemptId: msg.attemptId, categoryUrl: requested, ...(nextUrl ? { nextUrl } : {}), ...(verification?{verificationDetail:verification}:{}), ...(Array.isArray(pendingSkus)?{pendingSkus}:{}), ...(extra&&typeof extra==='object'?extra:{}), complete, reason };
     return new Promise((resolve) => globalScope.chrome.runtime.sendMessage(result, (res) => { if(res?.hud)updateCategoryHud(res.hud); resolve(result); }));
   }
 })(globalThis);

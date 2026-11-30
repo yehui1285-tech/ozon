@@ -525,9 +525,9 @@ updatePollList(0, false);
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [pollListEl] : [];
 backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'no-600-cap', categoryUrl: bg.location.href }, {}, () => {});
 await new Promise(setImmediate);
-for (let k = 0; k < 61; k++) {
-  for (let p = 0; p < 11; p++) {
-    updatePollList(k, p === 10);
+for (let k = 0; k < 45; k++) {
+  for (let p = 0; p < 15; p++) {
+    updatePollList(k, p === 14);
     fakeNow += 500;
     wake('no-600-cap');
     await new Promise(setImmediate);
@@ -536,7 +536,7 @@ for (let k = 0; k < 61; k++) {
   wake('no-600-cap');
   await new Promise(setImmediate);
 }
-assert.ok(scrollSteps.length >= 61, 'completed >610 viewport waits (61 screens * 10 waits) without disabling wait');
+assert.ok(scrollSteps.length >= 45, 'completed >610 viewport waits (45 screens * 14 waits) without disabling wait');
 updatePollList(999, false);
 const scrollsBefore611 = scrollSteps.length;
 fakeNow += 1000;
@@ -631,5 +631,76 @@ assert.equal(nodesByAttr.get('status').textContent, '正在暂停…');
 mockPauseCb({ ok: false, error: '后台拒绝测试错误' });
 assert.equal(nodesByAttr.get('status').textContent, '后台拒绝测试错误', 'HUD error stays visible when background rejects');
 assert.equal(nodesByAttr.get('status').classList.contains('warn'), true);
+
+// V1.78-1: China-zone infinite scroll (no DOM next-page link) triggers clean synthetic pagination to &page=2 at SYNTHETIC_NEXT_PAGE_SKUS (108).
+reported.length = 0;
+timers.clear();
+bg.scrollY = 0;
+bg.document.hidden = false;
+bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500';
+const syntheticCardsBatch1 = Array.from({ length: 110 }, (_, idx) => card(String(95000 + idx), `china-${idx}`, '无标签'));
+const syntheticList = makeEl({ widget: 'tileGridDesktop', children: syntheticCardsBatch1 });
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [syntheticList] : [];
+bg.chrome.runtime.sendMessage = (m, cb) => { reported.push(m); cb({ ok: true }); };
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'syn-p1', categoryUrl: bg.location.href }, {}, () => {});
+await new Promise(setImmediate);
+const synDone1 = reported.find(m => m.type === 'categoryPageDone');
+assert.equal(synDone1?.reason, 'next_page_available', 'synthesizes page=2 once per-tab discovered SKUs reach SYNTHETIC_NEXT_PAGE_SKUS');
+assert.equal(synDone1?.nextUrl, 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=2');
+assert.equal(synDone1?.syntheticPagination, true);
+
+// V1.78-2: Synthetic page=2 with 0 newly discovered SKUs completes catalog cleanly instead of paging to 1000.
+reported.length = 0;
+timers.clear();
+bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=2';
+backgroundListener({
+  type: 'categoryScanStart',
+  batchId: 'hidden-b',
+  attemptId: 'syn-p2-dup',
+  categoryUrl: bg.location.href,
+  syntheticPage: true,
+  observedSkus: syntheticCardsBatch1.map((_, idx) => String(95000 + idx)),
+}, {}, () => {});
+await new Promise(setImmediate);
+const synDoneDup = reported.find(m => m.type === 'categoryPageDone');
+assert.equal(synDoneDup?.complete, true, 'zero new discovered SKUs on synthetic page terminates category cleanly');
+assert.equal(synDoneDup?.reason, 'visible_catalog_end');
+
+// V1.78-3: Synthetic page=5 redirected back to page=1 terminates category as visible_catalog_end rather than wrong_category_page.
+reported.length = 0;
+bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500';
+backgroundListener({
+  type: 'categoryScanStart',
+  batchId: 'hidden-b',
+  attemptId: 'syn-bounce',
+  categoryUrl: 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=5',
+  syntheticPage: true,
+}, {}, () => {});
+await new Promise(setImmediate);
+const synBounceDone = reported.find(m => m.type === 'categoryPageDone');
+assert.equal(synBounceDone?.complete, true);
+assert.equal(synBounceDone?.reason, 'visible_catalog_end');
+
+// V1.78-4: Synthetic empty page past tail completes after 8 empty polls.
+reported.length = 0;
+timers.clear();
+bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=6';
+bg.document.querySelectorAll = () => [];
+backgroundListener({
+  type: 'categoryScanStart',
+  batchId: 'hidden-b',
+  attemptId: 'syn-empty',
+  categoryUrl: bg.location.href,
+  syntheticPage: true,
+}, {}, () => {});
+await new Promise(setImmediate);
+for (let i = 0; i < 10 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
+  fakeNow += 1200;
+  wake('syn-empty');
+  await new Promise(setImmediate);
+}
+const synEmptyDone = reported.find(m => m.type === 'categoryPageDone');
+assert.equal(synEmptyDone?.complete, true);
+assert.equal(synEmptyDone?.reason, 'visible_catalog_end');
 
 console.log('category scanner real-core synthetic DOM tests passed');

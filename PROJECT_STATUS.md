@@ -1,11 +1,16 @@
 # Ozon 当前状态
 
-更新时间：2026-11-30（已完成工作台 V1.77 本地源码提交 `280a34a` 含内嵌扩展 `v0.6.95`，**工作台线上部署待由 Codex 发布**；独立分享版 `0.6.95` 已构建；**无新增 D1 迁移**；Ozon 仓库将同步推送 `origin/main`）。
+更新时间：2026-11-30（已完成工作台 V1.78 本地源码提交 `07e3449` 含内嵌扩展 `v0.6.96`，**工作台线上部署待由 Codex 发布**；独立分享版 `0.6.96` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
 用途：新对话快速续接。详细过程按需查 [CHANGELOG](CHANGELOG.md) 和 [历史入口](docs/history/README.md)，不把历史待办当作当前任务。
 
 ## 当前版本与结论
 
-- V1.77 / 0.6.95（工作台本地已提交并构建 `280a34a`，**待 Codex 发布上线**；双版独立包已构建，**无新增 D1 数据库迁移**）：
+- V1.78 / 0.6.96（工作台本地已提交并构建 `07e3449`，**待 Codex 发布上线**；双版独立包已构建，**无新增 D1 数据库迁移**）：
+  - **无限流自动按真实分页 `&page=N` 切换，根治 480 件白屏重头滚**：[category-core.js](ozon-erp-collector-extension/category-core.js) 新增 `nextPageUrl`（保留 `category` 与 `currency_price` 拼出严格递进的 `page + 1`，已同步工作台 `lib/ozon-pool/category-core.js` 与 `shared-core-lock.json`）；[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 统计本标签页累计发现商品 `tabDiscoveredSkus`，当 DOM 无显式「下一页」按钮且达到 `SYNTHETIC_NEXT_PAGE_SKUS = 108`（或高内存）时，主动以干净新标签页切换到 `page + 1`（`syntheticPagination: true`），每页恒定仅占低内存而不重滚第 1 页前 450 件。
+  - **合成翻页尾页安全收敛**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 与 [category-background.js](ozon-erp-collector-extension/category-background.js) 在进入合成 `page=N` 时自动识别 3 类尾页信号并正常完成类目（进入原页待复查回查或切换下一类目）：① Ozon 将越界页重定向回更小页码（扫描器入口与 `onUpdated` 的 `synthetic_page_end`）；② 合成页整页新增发现 `tabNewDiscoveredSkus.size === 0`；③ 合成页列表空载超过 `8` 次轮询。
+  - **低增量同页重建熔断（`< 30` 件）**：[category-background.js](ozon-erp-collector-extension/category-background.js) 将 `memory_recycle` 熔断阈值从零增量升级为 `MEMORY_RECYCLE_MIN_GAIN = 30`，若不支持分页的极端页面同页重建一轮新增 ERP 就绪不足 `30` 件即刻保留进度并暂停（`memory_recycle_low_progress`）。
+  - 双版 SHA-256：`ozon-erp-collector-extension.zip` = `BBAE665B58B0407A228629EA1CD5BCD84153D6CF21410BA16AFB80B7E7900ED8`；`ozon-standalone-extension.zip` = `111DEB9DC5BF9552B5ECE096743759784866A60C2B4B3EE8FCC88F17FB6236CF`（已验证独立分享版保留 `nextPageUrl` 与 `SYNTHETIC_NEXT_PAGE_SKUS` 且零工作台泄漏）；回滚备份 `_备份_20261130_v178_synthetic_pagination_and_low_gain_recycle_before`。
+- V1.77 / 0.6.95（已合入 V1.78 双版与工作台本地提交 `280a34a → 07e3449`，**待与 V1.78 一并部署上线**）：
   - **类目左下角悬浮窗按钮直控 + 秒停滚屏**：[background.js](ozon-erp-collector-extension/background.js) `categoryOperation` 新增 `isBoundCategoryTabSender`，在保留 `category.html` 管理页与 `categorySample/Wait/PageDone` 原规则前提下，仅放行**当前激活类目批次绑定的采集标签页**（严格校验 `sender.tab.id === batch.tabId`、`batchId` 及运行/暂停态）执行 `categoryPause` / `categoryResume` / `categorySkipCurrent` / `categoryStop` / `categoryOpenManager`，其余网页与非绑定标签页继续拒绝；[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 点击「暂停 / 跳过类目 / 停止」先调用 `cancelRun()` 毫秒级刹停本页定时器与滚屏，后台拒单或失败时高亮 `.warn` 保留错误文案不被心跳过期覆盖；[category-background.js](ozon-erp-collector-extension/category-background.js) `categoryResume` 全分支统一回传 `hud`。
   - **毛子 ERP 视口等待防失灵 + 整屏 0 出卡不盲滚**：移除[category-scanner.js](ozon-erp-collector-extension/category-scanner.js)按页累计耗尽后静默失效的 `MAX_VIEWPORT_WAIT_POLLS = 600` 硬上限；在 `readCards` 统计 `viewportErpReadySkus` 区分「单品慢加载」（至少已有 1 张 ERP 就绪，单屏最多等 `8s` 前台 / `16s` 后台后留待复查继续扫）与「整屏 0 张毛子 ERP 就绪」（原地持续等待并展示倒计时，满 `45s` 前台 / `90s` 后台仍 0 出卡则上报 `erp_not_loading` 保留进度并暂停，不再盲滚下翻或刷爆内存）；[category-background.js](ozon-erp-collector-extension/category-background.js) 为 `erp_not_loading` 增加明确暂停说明与诊断事件。
   - **无翻页无限流防零增量死循环重建 + 追赶快进**：[category-background.js](ozon-erp-collector-extension/category-background.js) 记录 `lastRecycleErpReadyCount`，同页 `memory_recycle` 重建后 `erpReadyCount` 零新增时立即熔断暂停（`memory_recycle_no_progress`）并提示加价格区间缩小单页商品量；[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 重开页追赶已查商品且当前视口全为已查/无待复查 SKU 时（即便页外仍有历史 `pending`）允许安全快进并明示 `正在快进越过已查商品（追赶进度）`，遇到未查或待复查商品立即恢复常速/等待。
@@ -81,10 +86,10 @@
 
 ## 当前待验收与已知边界
 
-- 待线上部署与现场验收（V1.77 / 0.6.95）：工作台 `V1.77` 本地提交 `280a34a` 待 Codex 部署上线；覆盖重载 `v0.6.95` / 独立分享版 `0.6.95` 后，重点在真实 Ozon 类目页（如中国专区 `?category=7000`）验收：
-  1. 在「正在滚动」「等待 ERP」「刚重建标签页」三个时刻点击左下角悬浮窗「暂停 / 继续 / 跳过类目 / 停止 / 返回管理页 ↗」，验证立即停滚并在下一次 `onAlarm` 自动巡检后仍保持暂停状态；
-  2. 模拟/遇到毛子 ERP 未加载时是否原地等待 `45s` 后提示并暂停（不盲目往下滚），以及扫描超数分钟后单卡慢加载是否依然生效（不再过 600 次轮询失效）；
-  3. 无翻页无限流若触发同页零增量重建是否安全熔断暂停并提示加价格区间，追赶已查商品时显示清晰追赶文案且遇到未查卡片立即降速。
+- 待线上部署与现场验收（V1.78 / 0.6.96，含 V1.77）：工作台 `V1.78` 本地提交 `07e3449` 待 Codex 部署上线；覆盖重载 `v0.6.96` / 独立分享版 `0.6.96` 后，重点在真实 Ozon 中国专区（如 `?category=13500`）与普通类目页验收：
+  1. **无限流连续自动翻页**：在没有显式「下一页」按钮的中国专区开扫，确认滚到 `~108` 件左右主动新建标签页切至 `&page=2`、`&page=3`…，地址栏显示页码递增、不再出现“扫 480 件就白屏重开 `&page=1` 从头滚”；
+  2. **左下角 HUD 3 时刻直控**：在「正在滚动」「等待毛子 ERP」「刚切下一页/重建标签页」时刻点左下角 `暂停 / 继续 / 跳过类目 / 停止 / 返回管理页 ↗`，确认立即停滚并在下一轮 `onAlarm` 巡检后保持暂停；
+  3. **整屏 0 ERP 停滚 & 尾页收尾**：遇到整屏 0 出卡时原地等待 `45s` 后提示并暂停，且扫描到底或回跳 `page=1` 时自动结束当前类目并切换下一个类目。
 - 待现场验收：工作台 V1.76（`b9cd893`）已上线，覆盖重载 `v0.6.94` / 独立分享版 `0.6.94` 后可现场验收：① 跨轮续扫/常用任务断点恢复后仍能回查第 1 页待复查 SKU 及 `>45 屏` 深处延迟红标；② 核价新建断网重试不重复建行，且独立分享版 `quickPricingCreate` 幂等返回原记录；③ 线上同时配合 V1.75 的双设备同改/分改与「打开池、切批次、连复核 20 件」体验。
 - 待现场真实验收：工作台 V1.75（`b425806`，含 V1.74 改动）已上线，加载 `v0.6.93` / 独立分享版 `0.6.93` 后建议验收：① 双设备分别修改不同 SKU 的核价行可独立保存（提示附真实耗时 `ms`），再同时修改同一核价行触发 `409` 冲突保护不互相覆盖；② 线上实测「打开商品池、切换批次、连续复核 20 件（保存→下一件）」耗时体感。
 - 待现场真实验收：工作台 V1.74 / V1.75 已上线，加载 `v0.6.93` / 独立分享版 `0.6.93` 后建议按两项实测闭环类目扫描：① 准备含「有红标、无红标、ERP 延迟出现」的类目页，分别测试正常翻页、65 屏/180 SKU 强行翻页及暂停续扫并逐 SKU 对账（核对命中 / 排除 / 回查 / `有 X 件 ERP 未就绪` 报告）；② 同一类目在前台、被另一窗口完全遮挡、恢复前台三种状态下对比新增 SKU / ERP 就绪 / 红标命中，并确认无新增持续 2 分钟时是否准确提示 `采集页仍有响应，已 X 分钟未发现新商品`。

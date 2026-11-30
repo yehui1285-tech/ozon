@@ -1,5 +1,26 @@
 # CHANGELOG.md - Ozon 项目续接记录
 
+## 2026-11-30 - V1.78 / 0.6.96 无限流合成 `&page=N` 恒定内存自动翻页与低增量重建熔断（双版 `0.6.96` 已构建，工作台 `V1.78` 本地提交待部署）
+
+- 变更背景与目标：
+  - 基于用户现场反馈与 `v0.6.95` 诊断 JSON（`china-category:13500` 扫至 `480` 件因页面无显式翻页链接而连续撞满 `1800MB` 触发 `memory_recycle` 重开第 1 页），以及真实对比证实 Ozon 中国专区服务端原生支持 `&page=2` / `&page=3` 返回不同商品后，实施恒定内存真分页改造与低增量兜底熔断。
+- 关键改动（工作台共享核心 + `V1.78` + 扩展 + 独立分享版 `0.6.96`）：
+  - `ozon-erp-collector-extension/category-core.js`（同步至工作台 `lib/ozon-pool/category-core.js`）：新增并导出 `nextPageUrl(url)`，保留 `category`、`currency_price` 合成严格递进的 `page + 1` URL（上限 `1000`）。
+  - `ozon-erp-collector-extension/category-scanner.js`：
+    - 新增 `SYNTHETIC_NEXT_PAGE_SKUS = 108`：当 DOM 未见显式「下一页」链接且本标签页累计发现 SKU 达到 `108`（大于单页常见步长保证无缝衔接）或触发高内存时，主动以干净新标签页切换至 `nextPageUrl(url)` 并携带 `syntheticPagination: true`。
+    - 新增合成页尾页识别：① 入口检测到 Ozon 重定向回更小页码（`actualPage < expectedPage`）；② 合成页整页无任何新增发现（`tabNewDiscoveredSkus.size === 0`）；③ 合成页列表空载超过 `8` 次轮询 —— 均正常上报 `visible_catalog_end` 结束当前类目，避免向 `page=1000` 空翻。
+  - `ozon-erp-collector-extension/category-background.js`：
+    - 抽离 `completeCatalogEnd(batch, task)` 复用类目扫到底后的待复查回查与切下一个类目流程；`onUpdated` 检测合成页被 Ozon 重定向回更小页码时记录 `synthetic_page_end` 并正常收尾切换下一类目（暂停/停止/继续时清除临时 `syntheticPage` 标记）。
+    - 将 `memory_recycle` 同页重建熔断阈值从零增量升级为 `MEMORY_RECYCLE_MIN_GAIN = 30`，若极端无分页页面同页重建一轮新增 ERP 就绪不足 `30` 件即暂停并记录 `memory_recycle_low_progress`。
+  - 版本与测试：`0.6.95 → 0.6.96` / `V1.77 → V1.78`；补充 `tools/test-category-core.mjs`（`nextPageUrl`）、`tools/test-category-scanner.mjs`（`108` 件触发合成翻页、零新增收尾、重定向回 `page=1` 收尾、空页收尾）与 `tools/test-category-background.mjs`（低增量 `<30` 熔断、`syntheticPage` 下发与 `onUpdated` 尾页回跳切换）。
+- 验证结果：
+  - `node tools/sync-workbench-core.mjs --workbench $wb`、`powershell -ExecutionPolicy Bypass -File tools\build-release.ps1`、`git checkout -- local-crop-tool.zip`、`node tools/test-1688-extension.mjs`、`node tools/test-pinduoduo-agent.mjs` 全部通过；独立分享版生成 `41` 个文件并验证含 `nextPageUrl` 与 `SYNTHETIC_NEXT_PAGE_SKUS`。
+  - 工作台 `07e3449`：`npm run check:ozon-shared`、`npx tsc --noEmit`、`node scripts/check-release-version.mjs 280a34a4d72062f6325f6163bd8a31081b19a069`（`V1.77 → V1.78`）、`node --test tests/*.test.mjs`（`276` 通过 / `0` 失败）、`npm.cmd run build`、`node tools/sync-workbench-core.mjs --workbench $wb --check` 全部通过；无新增 D1 迁移。
+  - 双版扩展 ZIP SHA-256：
+    - `ozon-erp-collector-extension.zip`（与工作台 `lib/ozon/extension-zip.txt` 一致）：`BBAE665B58B0407A228629EA1CD5BCD84153D6CF21410BA16AFB80B7E7900ED8`
+    - `ozon-standalone-extension.zip`：`111DEB9DC5BF9552B5ECE096743759784866A60C2B4B3EE8FCC88F17FB6236CF`
+  - 回滚备份：`_备份_20261130_v178_synthetic_pagination_and_low_gain_recycle_before`（轮换移除最旧非保护备份 `_备份_20261128_v174_category_viewport_erp_wait_and_pending_revisit_before`，常规 `_备份_*` 保持 5 个）。
+
 ## 2026-11-30 - V1.77 / 0.6.95 修复类目左下角悬浮窗按钮失灵、毛子 ERP 等待失效及无翻页无限流重建死循环（双版 `0.6.95` 已构建，工作台 `V1.77` 本地提交待部署）
 
 - 变更背景与目标：

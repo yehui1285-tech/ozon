@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.6.95',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.6.96',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -950,7 +950,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.6.95');
+assert.equal(hudSample.hud.version, '0.6.96');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);
@@ -1127,6 +1127,81 @@ assert.equal(zeroGainRecycle.batch.status, 'paused', 'second memory_recycle with
 assert.match(zeroGainRecycle.batch.message, /无新增 ERP 就绪商品/);
 assert.equal(zeroGainRecycle.hud.status, 'paused');
 assert.ok(zeroGainRecycle.batch.diagnosticEvents.some(e => e.type === 'memory_recycle_no_progress'));
+await runner.handle({ type: 'categoryStop' });
+
+// V1.78-1: Low-gain (< 30 new ERP ready) consecutive memory_recycle breaks infinite-scroll loop with memory_recycle_low_progress.
+const v178LowUrl = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500';
+batch = (await runner.handle({ type: 'categoryStart', urls: [v178LowUrl], targetCount: 10, confirmArchiveOverflow: true })).batch;
+await runner.handle({
+  type: 'categorySample',
+  batchId: batch.id,
+  attemptId: batch.attemptId,
+  categoryUrl: batch.stores[0].pageUrl,
+  discoverSkus: Array.from({ length: 50 }, (_, i) => String(99100 + i)),
+  erpReadySkus: Array.from({ length: 50 }, (_, i) => String(99100 + i)),
+  observedSkus: Array.from({ length: 50 }, (_, i) => String(99100 + i)),
+  products: []
+}, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
+const lowR1 = await runner.handle({
+  type: 'categoryPageDone',
+  batchId: batch.id,
+  attemptId: batch.attemptId,
+  categoryUrl: batch.stores[0].pageUrl,
+  complete: false,
+  reason: 'memory_recycle'
+}, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
+assert.equal(lowR1.batch.status, 'running');
+await runner.handle({
+  type: 'categorySample',
+  batchId: lowR1.batch.id,
+  attemptId: lowR1.batch.attemptId,
+  categoryUrl: lowR1.batch.stores[0].pageUrl,
+  discoverSkus: Array.from({ length: 15 }, (_, i) => String(99200 + i)),
+  erpReadySkus: Array.from({ length: 15 }, (_, i) => String(99200 + i)),
+  observedSkus: Array.from({ length: 15 }, (_, i) => String(99200 + i)),
+  products: []
+}, { tab: { id: lowR1.batch.tabId, url: lowR1.batch.stores[0].pageUrl } });
+const lowR2 = await runner.handle({
+  type: 'categoryPageDone',
+  batchId: lowR1.batch.id,
+  attemptId: lowR1.batch.attemptId,
+  categoryUrl: lowR1.batch.stores[0].pageUrl,
+  complete: false,
+  reason: 'memory_recycle'
+}, { tab: { id: lowR1.batch.tabId, url: lowR1.batch.stores[0].pageUrl } });
+assert.equal(lowR2.batch.status, 'paused', 'consecutive memory_recycle with < 30 new ERP ready SKUs pauses cleanly');
+assert.match(lowR2.batch.message, /仅新增 15 件/);
+assert.ok(lowR2.batch.diagnosticEvents.some(e => e.type === 'memory_recycle_low_progress'));
+await runner.handle({ type: 'categoryStop' });
+
+// V1.78-2: Synthetic pagination passes syntheticPage: true to scanner, and tail bounce back to page=1 completes category & advances.
+sentMessages.length = 0;
+const synUrl1 = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13586';
+const synUrl2 = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13506';
+batch = (await runner.handle({ type: 'categoryStart', urls: [synUrl1, synUrl2], targetCount: 10, confirmArchiveOverflow: true })).batch;
+await runner.handle({
+  type: 'categoryPageDone',
+  batchId: batch.id,
+  attemptId: batch.attemptId,
+  categoryUrl: batch.stores[0].pageUrl,
+  complete: false,
+  reason: 'next_page_available',
+  nextUrl: `${synUrl1}&page=2`,
+  syntheticPagination: true
+}, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
+batch = (await runner.handle({ type: 'categoryGet' })).batch;
+assert.equal(batch.stores[0].pageUrl, `${synUrl1}&page=2`);
+assert.equal(batch.stores[0].syntheticPage, true);
+const synStartMsg = [...sentMessages].reverse().find(x => x.message.type === 'categoryScanStart' && x.message.categoryUrl === `${synUrl1}&page=2`);
+assert.equal(synStartMsg?.message.syntheticPage, true);
+assert.ok(batch.diagnosticEvents.some(e => e.detail.includes('无限流主动切下一页')));
+// Simulate Ozon redirecting out-of-range page=2 back to page=1 on navigation complete
+await runner.onUpdated(batch.tabId, { status: 'complete' }, { id: batch.tabId, url: synUrl1, status: 'complete' });
+batch = (await runner.handle({ type: 'categoryGet' })).batch;
+assert.equal(batch.stores[0].status, 'completed', 'synthetic tail bounce back to earlier page completes category cleanly');
+assert.equal(batch.stores[0].exhausted, true);
+assert.equal(batch.currentIndex, 1, 'advances to next queued category after synthetic tail bounce');
+assert.ok(batch.diagnosticEvents.some(e => e.type === 'synthetic_page_end'));
 
 windowFocused = false;
 console.log("category background runner tests passed");
