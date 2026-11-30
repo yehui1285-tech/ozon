@@ -283,11 +283,12 @@ assert.equal(offPendingImg.src, 'https://cdn.example/pending.jpg');
 assert.equal(onViewImg.src, 'https://cdn.example/view.jpg');
 
 // Force proactive pagination at FORCE_NEXT_PAGE_SCROLLS even when pending.size > 0!
+const readyFillerEl = card('66000', 'ready-filler', '无标签');
 const pendingCardEl = makeEl({
   text: '100,00 ¥\n毛子ERP\nSKU：66001\n月销量：加载中',
   children: [makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/p-66001/', text: 'pending-item' })],
 });
-const forceList = makeEl({ widget: 'tileGridDesktop', children: [pendingCardEl] });
+const forceList = makeEl({ widget: 'tileGridDesktop', children: [readyFillerEl, pendingCardEl] });
 reported.length = 0;
 bg.scrollY = 0;
 bg.document.documentElement.scrollHeight = 200000;
@@ -412,7 +413,7 @@ timers.clear();
 scrollSteps = [];
 bg.scrollY = 0;
 delayedReady = false;
-const timeoutList = makeEl({ widget: 'tileGridDesktop', children: [makeDelayedCard()] });
+const timeoutList = makeEl({ widget: 'tileGridDesktop', children: [mixNoLabel, makeDelayedCard()] });
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [timeoutList] : [];
 backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'viewport-timeout-1', categoryUrl: bg.location.href }, {}, () => {});
 await new Promise(setImmediate);
@@ -464,5 +465,171 @@ const revisitDeepDone = reported.find(m => m.type === 'categoryPageDone');
 assert.equal(revisitDeepDone?.reason, 'pending_revisit_done');
 assert.equal(revisitDeepDone?.complete, true);
 assert.deepEqual(Array.from(revisitDeepDone?.pendingSkus || []), []);
+
+// V1.77-1: Whole-viewport 0 Maozi ERP ready stays in place past VIEWPORT_ERP_MAX_WAIT_MS and pauses cleanly with erp_not_loading at WHOLE_VIEWPORT_ERP_PAUSE_MS.
+reported.length = 0;
+timers.clear();
+scrollSteps = [];
+bg.scrollBy = (_x, y) => { scrollSteps.push(y); bg.scrollY += y; };
+bg.scrollY = 0;
+bg.document.hidden = false;
+const unreadyA = makeEl({
+  text: '150,00 ¥\n毛子ERP\nSKU：91001\n月销量：加载中',
+  children: [makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/p-91001/', text: 'unready-a' })],
+});
+const unreadyB = makeEl({
+  text: '160,00 ¥\n毛子ERP\nSKU：91002\n月销量：加载中',
+  children: [makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/p-91002/', text: 'unready-b' })],
+});
+const zeroErpList = makeEl({ widget: 'tileGridDesktop', children: [unreadyA, unreadyB] });
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [zeroErpList] : [];
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'zero-erp-pause', categoryUrl: bg.location.href }, {}, () => {});
+await new Promise(setImmediate);
+assert.equal(scrollSteps.length, 0);
+fakeNow += context.OzonCategoryScanner.VIEWPORT_ERP_MAX_WAIT_MS + 1000;
+wake('zero-erp-pause');
+await new Promise(setImmediate);
+assert.equal(scrollSteps.length, 0, 'whole-viewport 0-ERP stall must NOT scroll after 8s single-card timeout');
+assert.equal(reported.some(m => m.type === 'categoryPageDone'), false, 'still waiting before WHOLE_VIEWPORT_ERP_PAUSE_MS');
+fakeNow += context.OzonCategoryScanner.WHOLE_VIEWPORT_ERP_PAUSE_MS;
+wake('zero-erp-pause');
+await new Promise(setImmediate);
+assert.equal(scrollSteps.length, 0, 'whole-viewport 0-ERP stall never scrolls blindly before pausing');
+const zeroErpDone = reported.find(m => m.type === 'categoryPageDone');
+assert.equal(zeroErpDone?.reason, 'erp_not_loading');
+assert.equal(zeroErpDone?.complete, false);
+assert.deepEqual(Array.from(zeroErpDone?.pendingSkus || []).sort(), ['91001', '91002']);
+
+// V1.77-2: Cumulative viewport waits beyond 600 polls never disable waiting on subsequent cards.
+reported.length = 0;
+timers.clear();
+scrollSteps = [];
+bg.scrollY = 0;
+let pollScreenReady = false;
+let currentPairIndex = 0;
+const makeScreenPair = (idx, ready) => [
+  card(String(92000 + idx * 2), `ready-${idx}`, '无标签'),
+  makeEl({
+    text: ready
+      ? `无标签\n200,00 ¥\n毛子ERP\nrFBS佣金：10%\nSKU：${92001 + idx * 2}\n月销量：20\n发货模式：FBS\n长宽高：10×10×10\n重量：500g`
+      : `200,00 ¥\n毛子ERP\nSKU：${92001 + idx * 2}\n月销量：加载中`,
+    children: [makeEl({ tag: 'A', href: `https://www.ozon.ru/product/p-${92001 + idx * 2}/`, text: `delayed-${idx}` })],
+  }),
+];
+const pollListEl = makeEl({ widget: 'tileGridDesktop', children: [] });
+const updatePollList = (idx, ready) => {
+  pollListEl.children = makeScreenPair(idx, ready);
+  pollListEl.children.forEach(c => { c.parentElement = pollListEl; });
+};
+updatePollList(0, false);
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [pollListEl] : [];
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'no-600-cap', categoryUrl: bg.location.href }, {}, () => {});
+await new Promise(setImmediate);
+for (let k = 0; k < 61; k++) {
+  for (let p = 0; p < 11; p++) {
+    updatePollList(k, p === 10);
+    fakeNow += 500;
+    wake('no-600-cap');
+    await new Promise(setImmediate);
+  }
+  fakeNow += 1600;
+  wake('no-600-cap');
+  await new Promise(setImmediate);
+}
+assert.ok(scrollSteps.length >= 61, 'completed >610 viewport waits (61 screens * 10 waits) without disabling wait');
+updatePollList(999, false);
+const scrollsBefore611 = scrollSteps.length;
+fakeNow += 1000;
+wake('no-600-cap');
+await new Promise(setImmediate);
+fakeNow += 500;
+wake('no-600-cap');
+await new Promise(setImmediate);
+assert.equal(scrollSteps.length, scrollsBefore611, 'still waits on delayed card even after >610 cumulative viewport polls');
+backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'no-600-cap' }, {}, () => {});
+
+// V1.77-3: Observed-only catch-up fastSkip works even when off-screen pending.size > 0, and brakes cleanly on unobserved card.
+reported.length = 0;
+timers.clear();
+scrollSteps = [];
+bg.scrollY = 0;
+bg.innerHeight = 800;
+bg.document.hidden = false;
+let catchupScreen = 'observed';
+const observedOnlyCard = card('93001', 'seen-only', '符合要求');
+const freshUnobservedCard = card('93002', 'fresh-item', '符合要求');
+const catchupObservedList = makeEl({ widget: 'tileGridDesktop', children: [observedOnlyCard] });
+const catchupFreshList = makeEl({ widget: 'tileGridDesktop', children: [freshUnobservedCard] });
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [catchupScreen === 'observed' ? catchupObservedList : catchupFreshList] : [];
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'catchup-fast', categoryUrl: bg.location.href, observedSkus: ['93001'], pendingSkus: ['99999'] }, {}, () => {});
+await new Promise(setImmediate);
+assert.equal(scrollSteps[0], 600, 'catch-up fastSkip uses 0.75x scroll step even when off-screen pending.size > 0');
+assert.equal([...timers.values()].at(-1)?.ms, context.OzonCategoryScanner.FAST_SKIP_SETTLE_MS);
+catchupScreen = 'fresh';
+fakeNow += 800;
+wake('catchup-fast');
+await new Promise(setImmediate);
+assert.equal(scrollSteps[1], 480, 'catch-up brakes immediately to normal 0.60x scroll when an unobserved card enters viewport');
+backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'catchup-fast' }, {}, () => {});
+
+// V1.77-4: Mounted HUD Pause button immediately cancels local scrolling before background replies, and keeps error visible on failure.
+let mockPauseCb = null;
+const listenersByKey = new Map();
+const nodesByAttr = new Map();
+const fakeHost = { style: {}, offsetWidth: 304, offsetHeight: 220, getBoundingClientRect: () => ({ left: 18, top: 18 }), appendChild() {} };
+fakeHost.attachShadow = () => fakeHost;
+const makeHudNode = (key) => ({
+  textContent: '', hidden: false, disabled: false,
+  classList: { _s: new Set(), toggle(c, v) { if (v) this._s.add(c); else this._s.delete(c); }, contains(c) { return this._s.has(c); } },
+  addEventListener(ev, fn) { if (key) listenersByKey.set(`${key}:${ev}`, fn); }
+});
+const hudBox = {
+  innerHTML: '',
+  querySelector(sel) {
+    const k = sel.match(/data-chud="([^"]+)"/)?.[1];
+    if (!k) return null;
+    if (!nodesByAttr.has(k)) nodesByAttr.set(k, makeHudNode(k));
+    return nodesByAttr.get(k);
+  }
+};
+const hudDoc = {
+  hidden: false,
+  documentElement: { scrollHeight: 100000, appendChild() {} },
+  getElementById: () => null,
+  createElement: (tag) => tag === 'section' ? hudBox : fakeHost,
+  querySelectorAll: s => s.includes('tileGridDesktop') ? [catchupObservedList] : [],
+  querySelector: () => null,
+  addEventListener() {}, removeEventListener() {}
+};
+const hudTimers = new Map();
+let hudTid = 0, hudListener, hudScrollCount = 0;
+const hudCtx = {
+  URL, Date: ClockDate, location: { href: 'https://www.ozon.ru/category/demo-123/' }, innerHeight: 800, scrollY: 0,
+  document: hudDoc, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+  scrollBy() { hudScrollCount++; }, scrollTo() {},
+  setTimeout(fn, ms) { const id = ++hudTid; hudTimers.set(id, { fn, ms }); return id; },
+  clearTimeout(id) { hudTimers.delete(id); },
+  chrome: {
+    runtime: {
+      onMessage: { addListener(fn) { hudListener = fn; } },
+      sendMessage(m, cb) {
+        if (m.type === 'categoryPause') { mockPauseCb = cb; return; }
+        cb?.({ ok: true, hud: { batchId: 'b-hud', status: 'running', pageNum: 1, observed: 1, qualified: 0, targetCount: 10, pending: 0 } });
+      }
+    }
+  }
+};
+hudCtx.globalThis = hudCtx;
+for (const src of [scannerCore, categoryCore, categoryScanner]) vm.runInNewContext(src, hudCtx);
+hudListener({ type: 'categoryScanStart', batchId: 'b-hud', attemptId: 'hud-1', categoryUrl: hudCtx.location.href }, {}, () => {});
+await new Promise(setImmediate);
+assert.equal(hudScrollCount, 1);
+assert.equal(hudTimers.size, 1);
+listenersByKey.get('pauseResume:click')();
+assert.equal(hudTimers.size, 0, 'clicking HUD Pause immediately cancels scheduled scroll timer before background reply');
+assert.equal(nodesByAttr.get('status').textContent, '正在暂停…');
+mockPauseCb({ ok: false, error: '后台拒绝测试错误' });
+assert.equal(nodesByAttr.get('status').textContent, '后台拒绝测试错误', 'HUD error stays visible when background rejects');
+assert.equal(nodesByAttr.get('status').classList.contains('warn'), true);
 
 console.log('category scanner real-core synthetic DOM tests passed');

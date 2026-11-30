@@ -1,5 +1,25 @@
 # CHANGELOG.md - Ozon 项目续接记录
 
+## 2026-11-30 - V1.77 / 0.6.95 修复类目左下角悬浮窗按钮失灵、毛子 ERP 等待失效及无翻页无限流重建死循环（双版 `0.6.95` 已构建，工作台 `V1.77` 本地提交待部署）
+
+- 变更背景与目标：
+  - 基于真实类目运行（`china-category:7000`）导出诊断 JSON 与复盘结论，一次性解决三个线上实测故障：① 从 Ozon 类目页左下角 HUD 点击「暂停 / 继续 / 跳过类目 / 停止 / 返回管理页 ↗」被 `background.js` 拦截且 HUD 未先本地停滚；② 累计等待轮询 `MAX_VIEWPORT_WAIT_POLLS = 600` 耗尽后永久关闭 ERP 等待，且整屏 0 张毛子 ERP 出卡时仍按 8 秒超时继续下滚并撑爆内存；③ 无翻页无限流达到 `1800MB / 85%` 后触发 `memory_recycle` 重开第 1 页，因无新 ERP 进度陷入反复白屏/重建循环，且页外存在历史 `pending` 时追赶重滚无法触发 `fastSkip`。
+- 关键改动（工作台 `V1.77` + 扩展 + 独立分享版 `0.6.95`）：
+  - `ozon-erp-collector-extension/background.js`：新增 `isBoundCategoryTabSender(message, sender)`，在 `categoryOperation` 中放行当前绑定类目批次标签页（核验 `sender.tab.id === catBatch.tabId`、`batchId` 与状态，含 `categoryPause` / `categoryResume` / `categorySkipCurrent` / `categoryStop` / `categoryOpenManager`），非绑定标签页或普通网页仍严格拒绝；不使用任何 `wb*` 标识，确保独立分享版完整继承。
+  - `ozon-erp-collector-extension/category-scanner.js`：
+    - HUD 点击「暂停 / 跳过类目 / 停止」先调用 `cancelRun()` 立即终止本地定时器与滚屏，再等待后台回执；后台拒绝或报错时以 `.warn` 高亮保留错误信息。
+    - `readCards` 新增 `viewportErpReadySkus`；移除跨视口累计 `MAX_VIEWPORT_WAIT_POLLS = 600` 上限，每次滚动后独立计时；区分局部慢加载（至少 1 张就绪，等待 `8s/16s` 后留待复查继续滚）与整屏 0 张 ERP 就绪（原地等待并展示 `等待毛子 ERP 加载（本屏 X 件均未出卡 · 已等 Y/45s）`，满 `45s` 前台 / `90s` 后台仍 0 出卡则上报 `erp_not_loading` 保留进度并暂停）。
+    - 移除 `fastSkip` 的 `pending.size === 0` 限制，当前视口全为已查且不含视口待复查/未查 SKU 时安全快进追赶（明示 `正在快进越过已查商品（追赶进度）`），一遇新卡或待复查卡立即刹停。
+  - `ozon-erp-collector-extension/category-background.js`：`categoryResume` 全路径统一返回 `hud` 并补齐 `notifyHud`；`categoryPageDone` 新增 `erp_not_loading` 显式暂停原因与诊断事件；`memory_recycle` 新增 `lastRecycleErpReadyCount` 零增量熔断（重建后 ERP 就绪数零新增时立即暂停记录 `memory_recycle_no_progress`，建议加价格筛选缩小单页商品量或跳过此类目），翻页或 ERP 新增时重置计数。
+  - 版本与测试：`0.6.94 → 0.6.95` / `V1.76 → V1.77`；补充 `tools/test-store-background-integration.mjs`（真实 `background.js` 路由器绑定标签页 HUD 控制与 `onAlarm` 保持暂停）、`tools/test-category-scanner.mjs`（整屏 0-ERP 暂停、`>610` 次轮询不失效、追赶 `fastSkip` 与 HUD 立即停滚）、`tools/test-category-background.mjs`（`erp_not_loading`、`categoryResume` 返回 `hud`、零增量重建熔断）。
+- 验证结果：
+  - `powershell -ExecutionPolicy Bypass -File tools\build-release.ps1`、`git checkout -- local-crop-tool.zip`、`node tools/test-1688-extension.mjs`、`node tools/test-pinduoduo-agent.mjs` 全部通过；独立分享版生成 `41` 个文件并实测包含 `isBoundCategoryTabSender`。
+  - 工作台 `280a34a`：`npm run check:ozon-shared`、`npx tsc --noEmit`、`node scripts/check-release-version.mjs b9cd893a04e6b6daf871fdcf11deadde75abccf0`、`node --test tests/*.test.mjs`（`276` 通过 / `0` 失败）、`npm.cmd run build`、`node tools/sync-workbench-core.mjs --workbench $wb --check` 全部通过；无新增 D1 迁移。
+  - 双版扩展 ZIP SHA-256：
+    - `ozon-erp-collector-extension.zip`（与工作台 `lib/ozon/extension-zip.txt` 一致）：`D405E089AA179CBFB992B978BA46EC5EB80D689A67E4836F77BD551ECA586425`
+    - `ozon-standalone-extension.zip`：`5D9FD92400374A22DCDD630D139804B6EDCA21AFC40693AB86EE492B68BA9D45`
+  - 回滚备份：`_备份_20261130_v177_hud_buttons_erp_wait_and_recycle_guard_before`（轮换移除最旧非保护备份 `_备份_20261128_v173_category_hud_and_store_hud_slim_before`，常规 `_备份_*` 保持 5 个）。
+
 ## 2026-11-28 - V1.76 / 0.6.94 跨轮续扫保留待复查、长页深处回查（>45 屏）、新建核价幂等防重与分页缓存同快照核对（工作台已上线）
 
 - 变更背景与目标：

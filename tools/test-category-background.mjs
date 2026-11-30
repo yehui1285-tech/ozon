@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.6.94',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.6.95',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -950,7 +950,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.6.94');
+assert.equal(hudSample.hud.version, '0.6.95');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);
@@ -1069,5 +1069,64 @@ assert.match(batch.message, /1 件 ERP 未就绪/);
 const diagV174 = (await runner.handle({ type: 'categoryDiagnostic', batchId: batch.id })).diagnostic;
 assert.equal(diagV174.unresolvedErpCount, 1);
 assert.deepEqual(Array.from(diagV174.tasks[0].unresolvedErpSkus), ['74002']);
+
+// V1.77: erp_not_loading pauses cleanly with clear user guidance; categoryResume returns hud;
+// zero-gain consecutive memory_recycle breaks infinite-scroll white-screen loop.
+const v177Url = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=7000';
+batch = (await runner.handle({ type: 'categoryStart', urls: [v177Url], targetCount: 10, confirmArchiveOverflow: true })).batch;
+await runner.handle({
+  type: 'categorySample',
+  batchId: batch.id,
+  attemptId: batch.attemptId,
+  categoryUrl: batch.stores[0].pageUrl,
+  discoverSkus: ['98001', '98002'],
+  erpReadySkus: ['98001', '98002'],
+  observedSkus: ['98001', '98002'],
+  products: []
+}, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
+const erpPaused = await runner.handle({
+  type: 'categoryPageDone',
+  batchId: batch.id,
+  attemptId: batch.attemptId,
+  categoryUrl: batch.stores[0].pageUrl,
+  complete: false,
+  reason: 'erp_not_loading',
+  pendingSkus: ['98003', '98004']
+}, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
+assert.equal(erpPaused.batch.status, 'paused');
+assert.match(erpPaused.batch.message, /毛子 ERP 持续未加载/);
+assert.equal(erpPaused.hud.status, 'paused');
+assert.ok(erpPaused.batch.diagnosticEvents.some(e => e.type === 'erp_not_loading'));
+
+const resumedHud = await runner.handle({ type: 'categoryResume' });
+assert.equal(resumedHud.ok, true);
+assert.equal(resumedHud.batch.status, 'running');
+assert.equal(resumedHud.hud.status, 'running');
+
+const firstRecycle = await runner.handle({
+  type: 'categoryPageDone',
+  batchId: resumedHud.batch.id,
+  attemptId: resumedHud.batch.attemptId,
+  categoryUrl: resumedHud.batch.stores[0].pageUrl,
+  complete: false,
+  reason: 'memory_recycle'
+}, { tab: { id: resumedHud.batch.tabId, url: resumedHud.batch.stores[0].pageUrl } });
+assert.equal(firstRecycle.batch.status, 'running', 'first memory_recycle after ERP progress still rebuilds once');
+assert.equal(firstRecycle.batch.stores[0].memoryRecycleCount, 1);
+assert.equal(firstRecycle.batch.stores[0].lastRecycleErpReadyCount, 2);
+
+const zeroGainRecycle = await runner.handle({
+  type: 'categoryPageDone',
+  batchId: firstRecycle.batch.id,
+  attemptId: firstRecycle.batch.attemptId,
+  categoryUrl: firstRecycle.batch.stores[0].pageUrl,
+  complete: false,
+  reason: 'memory_recycle'
+}, { tab: { id: firstRecycle.batch.tabId, url: firstRecycle.batch.stores[0].pageUrl } });
+assert.equal(zeroGainRecycle.batch.status, 'paused', 'second memory_recycle with zero new ERP-ready progress pauses immediately instead of looping');
+assert.match(zeroGainRecycle.batch.message, /无新增 ERP 就绪商品/);
+assert.equal(zeroGainRecycle.hud.status, 'paused');
+assert.ok(zeroGainRecycle.batch.diagnosticEvents.some(e => e.type === 'memory_recycle_no_progress'));
+
 windowFocused = false;
 console.log("category background runner tests passed");

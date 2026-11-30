@@ -1,10 +1,15 @@
 # Ozon 当前状态
 
-更新时间：2026-11-30（用户确认工作台 V1.76 已成功部署上线，源码 `b9cd893`，内嵌扩展 `v0.6.94`；独立分享版 `0.6.94` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
+更新时间：2026-11-30（已完成工作台 V1.77 本地源码提交 `280a34a` 含内嵌扩展 `v0.6.95`，**工作台线上部署待由 Codex 发布**；独立分享版 `0.6.95` 已构建；**无新增 D1 迁移**；Ozon 仓库将同步推送 `origin/main`）。
 用途：新对话快速续接。详细过程按需查 [CHANGELOG](CHANGELOG.md) 和 [历史入口](docs/history/README.md)，不把历史待办当作当前任务。
 
 ## 当前版本与结论
 
+- V1.77 / 0.6.95（工作台本地已提交并构建 `280a34a`，**待 Codex 发布上线**；双版独立包已构建，**无新增 D1 数据库迁移**）：
+  - **类目左下角悬浮窗按钮直控 + 秒停滚屏**：[background.js](ozon-erp-collector-extension/background.js) `categoryOperation` 新增 `isBoundCategoryTabSender`，在保留 `category.html` 管理页与 `categorySample/Wait/PageDone` 原规则前提下，仅放行**当前激活类目批次绑定的采集标签页**（严格校验 `sender.tab.id === batch.tabId`、`batchId` 及运行/暂停态）执行 `categoryPause` / `categoryResume` / `categorySkipCurrent` / `categoryStop` / `categoryOpenManager`，其余网页与非绑定标签页继续拒绝；[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 点击「暂停 / 跳过类目 / 停止」先调用 `cancelRun()` 毫秒级刹停本页定时器与滚屏，后台拒单或失败时高亮 `.warn` 保留错误文案不被心跳过期覆盖；[category-background.js](ozon-erp-collector-extension/category-background.js) `categoryResume` 全分支统一回传 `hud`。
+  - **毛子 ERP 视口等待防失灵 + 整屏 0 出卡不盲滚**：移除[category-scanner.js](ozon-erp-collector-extension/category-scanner.js)按页累计耗尽后静默失效的 `MAX_VIEWPORT_WAIT_POLLS = 600` 硬上限；在 `readCards` 统计 `viewportErpReadySkus` 区分「单品慢加载」（至少已有 1 张 ERP 就绪，单屏最多等 `8s` 前台 / `16s` 后台后留待复查继续扫）与「整屏 0 张毛子 ERP 就绪」（原地持续等待并展示倒计时，满 `45s` 前台 / `90s` 后台仍 0 出卡则上报 `erp_not_loading` 保留进度并暂停，不再盲滚下翻或刷爆内存）；[category-background.js](ozon-erp-collector-extension/category-background.js) 为 `erp_not_loading` 增加明确暂停说明与诊断事件。
+  - **无翻页无限流防零增量死循环重建 + 追赶快进**：[category-background.js](ozon-erp-collector-extension/category-background.js) 记录 `lastRecycleErpReadyCount`，同页 `memory_recycle` 重建后 `erpReadyCount` 零新增时立即熔断暂停（`memory_recycle_no_progress`）并提示加价格区间缩小单页商品量；[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 重开页追赶已查商品且当前视口全为已查/无待复查 SKU 时（即便页外仍有历史 `pending`）允许安全快进并明示 `正在快进越过已查商品（追赶进度）`，遇到未查或待复查商品立即恢复常速/等待。
+  - 双版 SHA-256：`ozon-erp-collector-extension.zip` = `D405E089AA179CBFB992B978BA46EC5EB80D689A67E4836F77BD551ECA586425`；`ozon-standalone-extension.zip` = `5D9FD92400374A22DCDD630D139804B6EDCA21AFC40693AB86EE492B68BA9D45`（已验证独立分享版保留 `isBoundCategoryTabSender` 且零工作台泄漏）；回滚备份 `_备份_20261130_v177_hud_buttons_erp_wait_and_recycle_guard_before`。
 - V1.76 / 0.6.94（用户确认工作台 V1.76 已上线，源码 `b9cd893`，**无新增 D1 数据库迁移**；双版独立包已构建）：
   - **跨轮续扫与长页面深处回查完整性**：[category-background.js](ozon-erp-collector-extension/category-background.js) 常用任务断点、`继续扫下一轮` 与新批次恢复完整继承 `pendingByPage`，并在恢复时按新批次 `currency_price` 条件校验过滤旧页；[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 原页回查滚动上限提至 `REVISIT_MAX_SCROLLS = 85`、回顶复查重置 `scrolls`，并在无目标待复查 SKU 时启用安全快进，保证 `>45 屏` 深处延迟红标仍可回查到位。
   - **新建核价幂等防重 + 严格 `base` 原值校验**：[quick-pricing-panel.js](ozon-erp-collector-extension/quick-pricing-panel.js) 草稿新建生成稳定 `draftOperationId`，断网重按复用同编号；[app/api/ozon/route.ts](C:/Users/Microsoft/AppData/Local/Temp/ozon-workbench-tls-6438271f99d243b3a9fe30bbbb5a0a60/.sites-checkout/app/api/ozon/route.ts)、[quick-pricing-local.js](ozon-erp-collector-extension/quick-pricing-local.js) 与独立分享版 [build-standalone.mjs](tools/build-standalone.mjs) 同编号同内容重试幂等返回原记录（不同内容报 `409`）；工作台 `lib/ozon-model.ts` 要求所有修改字段必带对应 `base` 原值（缺失直接 `400` 拒写）。
@@ -76,6 +81,10 @@
 
 ## 当前待验收与已知边界
 
+- 待线上部署与现场验收（V1.77 / 0.6.95）：工作台 `V1.77` 本地提交 `280a34a` 待 Codex 部署上线；覆盖重载 `v0.6.95` / 独立分享版 `0.6.95` 后，重点在真实 Ozon 类目页（如中国专区 `?category=7000`）验收：
+  1. 在「正在滚动」「等待 ERP」「刚重建标签页」三个时刻点击左下角悬浮窗「暂停 / 继续 / 跳过类目 / 停止 / 返回管理页 ↗」，验证立即停滚并在下一次 `onAlarm` 自动巡检后仍保持暂停状态；
+  2. 模拟/遇到毛子 ERP 未加载时是否原地等待 `45s` 后提示并暂停（不盲目往下滚），以及扫描超数分钟后单卡慢加载是否依然生效（不再过 600 次轮询失效）；
+  3. 无翻页无限流若触发同页零增量重建是否安全熔断暂停并提示加价格区间，追赶已查商品时显示清晰追赶文案且遇到未查卡片立即降速。
 - 待现场验收：工作台 V1.76（`b9cd893`）已上线，覆盖重载 `v0.6.94` / 独立分享版 `0.6.94` 后可现场验收：① 跨轮续扫/常用任务断点恢复后仍能回查第 1 页待复查 SKU 及 `>45 屏` 深处延迟红标；② 核价新建断网重试不重复建行，且独立分享版 `quickPricingCreate` 幂等返回原记录；③ 线上同时配合 V1.75 的双设备同改/分改与「打开池、切批次、连复核 20 件」体验。
 - 待现场真实验收：工作台 V1.75（`b425806`，含 V1.74 改动）已上线，加载 `v0.6.93` / 独立分享版 `0.6.93` 后建议验收：① 双设备分别修改不同 SKU 的核价行可独立保存（提示附真实耗时 `ms`），再同时修改同一核价行触发 `409` 冲突保护不互相覆盖；② 线上实测「打开商品池、切换批次、连续复核 20 件（保存→下一件）」耗时体感。
 - 待现场真实验收：工作台 V1.74 / V1.75 已上线，加载 `v0.6.93` / 独立分享版 `0.6.93` 后建议按两项实测闭环类目扫描：① 准备含「有红标、无红标、ERP 延迟出现」的类目页，分别测试正常翻页、65 屏/180 SKU 强行翻页及暂停续扫并逐 SKU 对账（核对命中 / 排除 / 回查 / `有 X 件 ERP 未就绪` 报告）；② 同一类目在前台、被另一窗口完全遮挡、恢复前台三种状态下对比新增 SKU / ERP 就绪 / 红标命中，并确认无新增持续 2 分钟时是否准确提示 `采集页仍有响应，已 X 分钟未发现新商品`。

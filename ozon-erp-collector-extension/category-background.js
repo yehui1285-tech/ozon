@@ -960,11 +960,11 @@
           if (!batch || batch.status !== "paused") throw Error("没有可继续的暂停类目批次");
           diagnosticEvent(batch,'resume');
           if (typeof m.backgroundExperiment==='boolean') batch.backgroundExperiment=m.backgroundExperiment;
-          if (finishAtTarget(batch)) { await save(batch); return {ok:true,batch:clone(batch)}; }
+          if (finishAtTarget(batch)) { await save(batch); await notifyHud(batch); return {ok:true,batch:clone(batch),hud:hudSummary(batch)}; }
           const resumeIndex=nextResumeIndex(batch);
           if (resumeIndex<0) {
             batch.status='completed'; batch.message='本批已无待扫描类目'; delete batch.resumeIndex;
-            await save(batch); return {ok:true,batch:clone(batch)};
+            await save(batch); await notifyHud(batch); return {ok:true,batch:clone(batch),hud:hudSummary(batch)};
           }
           if (resumeIndex!==batch.currentIndex) batch.resumeIndex=resumeIndex;
           else if (!runnableTask(batch.stores[batch.resumeIndex])) delete batch.resumeIndex;
@@ -980,10 +980,10 @@
               next.status = 'scanning'; delete next.note; delete next.waitSince; delete next.waitReason;
               await openCurrent(batch,true);
             } else await switchTask(batch,batch.resumeIndex);
-            return {ok:true,batch:clone(batch)};
+            return {ok:true,batch:clone(batch),hud:hudSummary(batch)};
           }
           if (currentStore(batch)) {const task=currentStore(batch);task.status = "scanning";delete task.note;delete task.waitSince;delete task.waitReason;}
-          batch.status = "running"; batch.message = "继续扫描"; await openCurrent(batch); return { ok: true, batch: clone(batch) };
+          batch.status = "running"; batch.message = "继续扫描"; await openCurrent(batch); return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
         case "categoryTaskResume":
         case "categoryTaskSkip":
         case "categoryTaskRemove": {
@@ -1090,7 +1090,7 @@
           batch.qualifiedSkuIds = [...qualifiedSeen];
           task.qualifiedCount = Object.keys(output.products).length;
           if((task.discoveredCount||0)>beforeDiscovered){task.lastDiscoveryAt=batch.lastDiscoveryAt=now();batch.lastNewSkuAt=task.lastDiscoveryAt;task.lastNewSkuAt=task.lastDiscoveryAt;}
-          if((task.erpReadyCount||0)>beforeErpReady)task.lastErpReadyAt=batch.lastErpReadyAt=now();
+          if((task.erpReadyCount||0)>beforeErpReady){task.lastErpReadyAt=batch.lastErpReadyAt=now();task.zeroGainRecycleCount=0;}
           if((task.labelHitCount||0)>beforeHits)task.lastLabelHitAt=batch.lastLabelHitAt=now();
           if(qualifiedSeen.size>beforeQualified){task.lastAcceptedAt=now();batch.lastAcceptedAt=task.lastAcceptedAt;}
           task.diagnosticCounts=diagnosisCounts(task);
@@ -1151,7 +1151,7 @@
             const oldPageUrl=pageUrl(task);
             const preservedCount=Number(task.pendingByPage?.[oldPageUrl]?.skus?.length||0);
             const oldTab=batch.tabId==null?null:await chrome.tabs.get(batch.tabId).catch(()=>null);
-            task.visitedPages.push(oldPageUrl); task.pageUrl = nextUrl;if(hasPagePrice(batch.options))task.pagePriceStatus='pending';delete task.revisitingPendingPage;syncPendingByPage(task,null,null);task.crashRecoveryCount=0;task.memoryRecycleCount=0;batch.noResponseCount=0;delete task.waitSince;delete task.waitReason; if(preservedCount>0)diagnosticEvent(batch,'pending_preserved_on_paginate',`保留上一页 ${preservedCount} 件待复查 SKU`); phase(batch,'waiting',preservedCount>0?`已保留上一页 ${preservedCount} 件待复查 SKU，继续扫描下一页`:'继续扫描下一页'); await stopScanner(batch); diagnosticEvent(batch,'tab_recycled','翻页重建标签页释放内存'); batch.attemptId=uuid();batch.watchdogSince=now();batch.recoveryAttempts=0;const fresh=await replaceTaskTab(batch,nextUrl,oldTab);await enableFocusExperiment(batch);await save(batch);
+            task.visitedPages.push(oldPageUrl); task.pageUrl = nextUrl;if(hasPagePrice(batch.options))task.pagePriceStatus='pending';delete task.revisitingPendingPage;delete task.lastRecycleErpReadyCount;task.zeroGainRecycleCount=0;syncPendingByPage(task,null,null);task.crashRecoveryCount=0;task.memoryRecycleCount=0;batch.noResponseCount=0;delete task.waitSince;delete task.waitReason; if(preservedCount>0)diagnosticEvent(batch,'pending_preserved_on_paginate',`保留上一页 ${preservedCount} 件待复查 SKU`); phase(batch,'waiting',preservedCount>0?`已保留上一页 ${preservedCount} 件待复查 SKU，继续扫描下一页`:'继续扫描下一页'); await stopScanner(batch); diagnosticEvent(batch,'tab_recycled','翻页重建标签页释放内存'); batch.attemptId=uuid();batch.watchdogSince=now();batch.recoveryAttempts=0;const fresh=await replaceTaskTab(batch,nextUrl,oldTab);await enableFocusExperiment(batch);await save(batch);
             const liveTab=await chrome.tabs.get(fresh.id).catch(()=>null);
             if(liveTab?.status==='complete'&&pageMatches(liveTab.url,task)&&!liveTab.pendingUrl&&!liveTab.frozen&&!liveTab.discarded){
               try{await startScanner(batch,task);}catch{await waitStatus(batch,'新采集页等待读取器响应，正在自动检查。');}
@@ -1175,6 +1175,20 @@
             return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
           }
           if (m.reason === 'memory_recycle') {
+            const currentErpReady = Number(task.erpReadyCount) || 0;
+            const prevRecycleErpReady = Number(task.lastRecycleErpReadyCount);
+            if (Number.isFinite(prevRecycleErpReady) && prevRecycleErpReady > 0 && currentErpReady <= prevRecycleErpReady) {
+              task.zeroGainRecycleCount = (Number(task.zeroGainRecycleCount) || 0) + 1;
+              await stopScanner(batch);
+              delete task.waitSince; delete task.waitReason;
+              task.status = 'partial'; batch.status = 'paused';
+              task.note = `同页内存重建后无新增 ERP 就绪商品（已就绪 ${currentErpReady} 件），单页无限流已达内存上限，已保留进度`;
+              batch.message = `${task.note}；建议添加价格区间缩小单页商品量，或跳过此类目。`;
+              diagnosticEvent(batch, 'memory_recycle_no_progress', task.note);
+              await save(batch);
+              await notifyHud(batch);
+              return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
+            }
             if ((Number(task.memoryRecycleCount) || 0) >= MEMORY_RECYCLE_LIMIT) {
               await stopScanner(batch);
               delete task.waitSince; delete task.waitReason;
@@ -1183,9 +1197,11 @@
               batch.message = `${task.note}，可关闭旧页面后点继续。`;
               diagnosticEvent(batch, 'memory_recycle_limit', task.note);
               await save(batch);
-              return { ok: true, batch: clone(batch) };
+              await notifyHud(batch);
+              return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
             }
             const oldTab = batch.tabId == null ? null : await chrome.tabs.get(batch.tabId).catch(() => null);
+            task.lastRecycleErpReadyCount = currentErpReady;
             task.memoryRecycleCount = (Number(task.memoryRecycleCount) || 0) + 1;
             task.crashRecoveryCount = 0; batch.noResponseCount = 0;
             delete task.waitSince; delete task.waitReason;
@@ -1221,7 +1237,7 @@
             const activeRange=pagePriceRangeOf(batch.options);
             const expectedCurrency=activeRange?.currency==='CNY'?'人民币（¥）':'卢布（₽）';
             if(activeRange&&['price_filter_unconfirmed','price_currency_mismatch','next_page_available'].includes(m.reason))task.pagePriceStatus='unconfirmed';
-            const why=(m.reason==='manual-verification'&&Object.hasOwn(verificationWhy,m.verificationDetail)?verificationWhy[m.verificationDetail]:null)||{"manual-verification":"需人工完成站点验证或登录","catalog_list_unavailable":"未识别唯一主商品列表","scan_bound_reached":"达到单页扫描上限（非完成）","pending_cards":"仍有商品字段待复查","reader_error":"页面读取失败","sample_not_persisted":"未确认数据已保存","price_filter_unconfirmed":`未确认 Ozon 页面${expectedCurrency}价格区间，未读取本页商品`,"price_currency_mismatch":`当前 Ozon 页面货币不是${expectedCurrency}，与「价格筛选区间」不匹配；请切换 Ozon 网页货币，或修改/清空上方「价格筛选区间」后用绿色「下一轮续扫」继续`,"next_page_available":"下一页未保留已确认的类目和价格条件"}[m.reason]||"未确认扫描完成";task.note=why;batch.message=why+"，已暂停，检查页面后可继续。";diagnosticEvent(batch,m.reason==='manual-verification'?'manual_verification':m.reason==='reader_error'?'reader_failure':'scan_paused',why); }
+            const why=(m.reason==='manual-verification'&&Object.hasOwn(verificationWhy,m.verificationDetail)?verificationWhy[m.verificationDetail]:null)||{"manual-verification":"需人工完成站点验证或登录","catalog_list_unavailable":"未识别唯一主商品列表","scan_bound_reached":"达到单页扫描上限（非完成）","pending_cards":"仍有商品字段待复查","erp_not_loading":"毛子 ERP 持续未加载出卡片（可能限流或未登录）","reader_error":"页面读取失败","sample_not_persisted":"未确认数据已保存","price_filter_unconfirmed":`未确认 Ozon 页面${expectedCurrency}价格区间，未读取本页商品`,"price_currency_mismatch":`当前 Ozon 页面货币不是${expectedCurrency}，与「价格筛选区间」不匹配；请切换 Ozon 网页货币，或修改/清空上方「价格筛选区间」后用绿色「下一轮续扫」继续`,"next_page_available":"下一页未保留已确认的类目和价格条件"}[m.reason]||"未确认扫描完成";task.note=why;batch.message=why+"，已暂停，检查页面后可继续。";diagnosticEvent(batch,m.reason==='manual-verification'?'manual_verification':m.reason==='erp_not_loading'?'erp_not_loading':m.reason==='reader_error'?'reader_failure':'scan_paused',why); }
           await save(batch); await notifyHud(batch); return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
         }
         case "categoryAddPool": {

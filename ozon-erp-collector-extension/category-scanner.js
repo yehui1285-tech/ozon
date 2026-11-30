@@ -14,6 +14,8 @@
   const VIEWPORT_POLL_MS = 500;
   const VIEWPORT_ERP_MAX_WAIT_MS = 8000;
   const BACKGROUND_VIEWPORT_ERP_MAX_WAIT_MS = 16000;
+  const WHOLE_VIEWPORT_ERP_PAUSE_MS = 45000;
+  const BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS = 90000;
   const STALE_NO_NEW_SKU_MS = 120000;
   const BLANK_IMAGE_DATA_URL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
   const LIST_WAIT_POLLS = 30;
@@ -361,7 +363,8 @@
     }
     const viewportPendingSkus = [...viewportSkus].filter(sku => pending.has(sku));
     const viewportUnobservedSkus = [...viewportSkus].filter(sku => !observed.has(sku));
-    return { products, observedSkus: [...observed], discoverSkus:[...discovered], erpReadySkus:[...erpReady], labelHitSkus:[...labelHit], pendingSkus:[...pending],pendingCount:pending.size, viewportSkus:[...viewportSkus], viewportPendingSkus, viewportUnobservedSkus, skuDecisions, available: anchors.length > 0 };
+    const viewportErpReadySkus = [...viewportSkus].filter(sku => erpReady.has(sku));
+    return { products, observedSkus: [...observed], discoverSkus:[...discovered], erpReadySkus:[...erpReady], labelHitSkus:[...labelHit], pendingSkus:[...pending],pendingCount:pending.size, viewportSkus:[...viewportSkus], viewportPendingSkus, viewportUnobservedSkus, viewportErpReadySkus, skuDecisions, available: anchors.length > 0 };
   }
   function pagination(doc, core, categoryUrl) {
     const page=Number(new URL(categoryUrl).searchParams.get('page')||1);
@@ -382,7 +385,7 @@
     return href || '';
   }
   function createReader(doc, core) { return { read: (url, options, list=pickList(doc), skipSkus=null) => readCards(list, core, url, options, skipSkus), next: (url) => pagination(doc, core, url), pickList: () => pickList(doc) }; }
-  globalScope.OzonCategoryScanner = Object.freeze({ createReader, readCards, pickList, confirmPagePrice, confirmRubPrice, detectCurrencyMismatch, detectNonRubCurrency, pruneScrolledCards, MAX_SAMPLES, MAX_SCROLLS, PROACTIVE_NEXT_PAGE_SCROLLS, PROACTIVE_NEXT_PAGE_SKUS, FORCE_NEXT_PAGE_SCROLLS, REVISIT_MAX_SCROLLS, FORCE_NEXT_PAGE_SKUS, FAST_SKIP_SETTLE_MS, FAST_SKIP_SCROLL_RATIO, NORMAL_SCROLL_RATIO, VIEWPORT_POLL_MS, VIEWPORT_ERP_MAX_WAIT_MS, STALE_NO_NEW_SKU_MS });
+  globalScope.OzonCategoryScanner = Object.freeze({ createReader, readCards, pickList, confirmPagePrice, confirmRubPrice, detectCurrencyMismatch, detectNonRubCurrency, pruneScrolledCards, MAX_SAMPLES, MAX_SCROLLS, PROACTIVE_NEXT_PAGE_SCROLLS, PROACTIVE_NEXT_PAGE_SKUS, FORCE_NEXT_PAGE_SCROLLS, REVISIT_MAX_SCROLLS, FORCE_NEXT_PAGE_SKUS, FAST_SKIP_SETTLE_MS, FAST_SKIP_SCROLL_RATIO, NORMAL_SCROLL_RATIO, VIEWPORT_POLL_MS, VIEWPORT_ERP_MAX_WAIT_MS, WHOLE_VIEWPORT_ERP_PAUSE_MS, BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS, STALE_NO_NEW_SKU_MS });
 
   const core = globalScope.OzonCategoryCore;
   if (!core || !globalScope.chrome?.runtime?.onMessage || !core.exactPageUrl(globalScope.location?.href || '') || globalScope.__ozonCategoryListenerInstalled) return;
@@ -504,18 +507,33 @@
     setCollapsed(collapsed);
     const sendAction=(type,extra={})=>{
       if(hudBusy)return;
+      if(['categoryPause','categoryStop','categorySkipCurrent'].includes(type)){
+        cancelRun();
+        hudState={...(hudState||{}),actionError:false,statusText:type==='categoryStop'?'正在停止…':type==='categorySkipCurrent'?'正在跳过当前类目…':'正在暂停…'};
+      }
       hudBusy=true;renderHud(hudState||{});
       globalScope.chrome.runtime.sendMessage({type,batchId:hudState?.batchId,...extra},res=>{
         hudBusy=false;
-        if(res?.hud)hudState=res.hud;
-        else if(res?.ok===false&&res?.error)hudState={...(hudState||{}),statusText:res.error};
+        const runtimeErr=globalScope.chrome?.runtime?.lastError?.message||'';
+        if(res?.ok===true){
+          if(res.hud)hudState={...res.hud,actionError:false};
+          else hudState={...(hudState||{}),actionError:false,...(type==='categoryPause'?{status:'paused',statusText:'已暂停，点击继续可恢复扫描'}:type==='categoryStop'?{status:'stopped',statusText:'已停止'}:{})};
+        }else{
+          hudState={...(hudState||{}),actionError:true,statusText:res?.error||runtimeErr||'操作未生效，请从类目选品管理页重试'};
+        }
         renderHud(hudState||{});
       });
     };
     q('pauseResume').addEventListener('click',()=>sendAction(hudState?.status==='paused'?'categoryResume':'categoryPause'));
     q('skip').addEventListener('click',()=>sendAction('categorySkipCurrent'));
     q('stop').addEventListener('click',()=>sendAction('categoryStop'));
-    q('manager').addEventListener('click',()=>globalScope.chrome.runtime.sendMessage({type:'categoryOpenManager'}));
+    q('manager').addEventListener('click',()=>globalScope.chrome.runtime.sendMessage({type:'categoryOpenManager',batchId:hudState?.batchId},res=>{
+      const runtimeErr=globalScope.chrome?.runtime?.lastError?.message||'';
+      if(res?.ok===false||runtimeErr){
+        hudState={...(hudState||{}),actionError:true,statusText:res?.error||runtimeErr||'打开类目管理页失败'};
+        renderHud(hudState||{});
+      }
+    }));
     function renderHud(state){
       const s=state||{};
       const done=['completed','stopped','failed'].includes(s.status);
@@ -534,7 +552,7 @@
       pauseBtn.hidden=done;skipBtn.hidden=done;stopBtn.hidden=done;
       pauseBtn.disabled=hudBusy;skipBtn.disabled=hudBusy;stopBtn.disabled=hudBusy;
       const statusEl=q('status');
-      statusEl.classList.toggle('warn',staleMins>=2||(done&&unresolved>0));
+      statusEl.classList.toggle('warn',Boolean(s.actionError)||staleMins>=2||(done&&unresolved>0));
       statusEl.textContent=s.statusText||(staleMins>=2?`采集页仍有响应，已 ${staleMins} 分钟未发现新商品${s.pageHidden?'（后台可能被限流，建议切回前台）':''}`:done&&unresolved>0?`已结束 · 有 ${unresolved} 件 ERP 未就绪`:s.message||(s.status==='paused'?'已暂停，点击继续可恢复扫描':'扫描中…'));
       if(s.savedAt)q('saved').textContent=`已保存 ${s.savedAt}`;
     }
@@ -583,8 +601,8 @@
     let scrolls = 0, stable = 0, bottomStable = 0, lastHeight = -1, noListPolls = 0,ambiguousPolls=0,reviewPasses=0,bottomSince=0,previousHidden=hidden(),zeroNewObserved=0,pageNewObserved=0;
     let recheckFromTop=!!msg.recheckFromTop;
     const revisitPendingOnly=msg.revisitPendingOnly===true;
-    let viewportWaitSince=0,lastSampleSentAt=0,lastNewSkuAt=Date.now(),lastAck=null,viewportWaitPolls=0;
-    const MAX_VIEWPORT_WAIT_POLLS=600,viewportTimedOutSkus=new Set();
+    let viewportWaitSince=0,lastSampleSentAt=0,lastNewSkuAt=Date.now(),lastAck=null,viewportSawErpReady=false;
+    const viewportTimedOutSkus=new Set();
     const rubRange=resolvedPagePriceRange(msg.options);let pagePriceConfirmed=!rubRange,pricePolls=0;
     const wait=ms=>waitForRun(run,ms);
     const settle=()=>hidden()?BACKGROUND_SETTLE_MS:FOREGROUND_SETTLE_MS;
@@ -593,7 +611,7 @@
     for (let sample = 0; sample < MAX_SAMPLES && scrolls <= MAX_SCROLLS; sample++) {
       if (activeRun!==run) return;
       if(core.exactPageUrl(globalScope.location.href)!==url)return done(msg,false,'wrong_category_page','','',[...pending]);
-      const pageHidden=hidden();if(previousHidden&&!pageHidden){noListPolls=0;stable=0;bottomStable=0;bottomSince=0;reviewPasses=0;viewportWaitSince=0;}previousHidden=pageHidden;
+      const pageHidden=hidden();if(previousHidden&&!pageHidden){noListPolls=0;stable=0;bottomStable=0;bottomSince=0;reviewPasses=0;viewportWaitSince=0;viewportSawErpReady=false;}previousHidden=pageHidden;
       const verification=verificationDetail(globalScope.document);
       if(verification)return done(msg,false,'manual-verification','',verification,[...pending]);
       if(!pagePriceConfirmed){
@@ -605,7 +623,7 @@
           await wait(pageHidden?BACKGROUND_SETTLE_MS:LIST_WAIT_MS);sample--;continue;
         }
       }
-      if(recheckFromTop){recheckFromTop=false;viewportWaitSince=0;viewportTimedOutSkus.clear();globalScope.scrollTo(0,0);}
+      if(recheckFromTop){recheckFromTop=false;viewportWaitSince=0;viewportSawErpReady=false;viewportTimedOutSkus.clear();globalScope.scrollTo(0,0);}
       const candidates = mainCandidates(globalScope.document);
       const list = pickList(globalScope.document,candidates);
       if(!list&&candidates.size>1){
@@ -636,14 +654,19 @@
       const deltaDecisions={};
       for(const [sku,outcome] of Object.entries(result.skuDecisions||{}))if(sentDecisions.get(sku)!==outcome)deltaDecisions[sku]=outcome;
       if(deltaDiscover.length>0||deltaObserved.length>0)lastNewSkuAt=Date.now();
+      if((result.viewportErpReadySkus?.length||0)>0)viewportSawErpReady=true;
       const unwaitedViewportPending=(result.viewportPendingSkus||[]).filter(sku=>!viewportTimedOutSkus.has(sku));
-      const maxViewportWait=pageHidden?BACKGROUND_VIEWPORT_ERP_MAX_WAIT_MS:VIEWPORT_ERP_MAX_WAIT_MS;
-      let waitingForViewportErp=false;
-      if(unwaitedViewportPending.length>0&&viewportWaitPolls<MAX_VIEWPORT_WAIT_POLLS){
+      const wholeViewportNoErp=!revisitPendingOnly&&!viewportSawErpReady&&unwaitedViewportPending.length>0&&(unwaitedViewportPending.length>=2||(result.viewportSkus?.length||0)===unwaitedViewportPending.length);
+      const maxViewportWait=wholeViewportNoErp
+        ?(pageHidden?BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS:WHOLE_VIEWPORT_ERP_PAUSE_MS)
+        :(pageHidden?BACKGROUND_VIEWPORT_ERP_MAX_WAIT_MS:VIEWPORT_ERP_MAX_WAIT_MS);
+      let waitingForViewportErp=false,wholeViewportErpTimedOut=false;
+      if(unwaitedViewportPending.length>0){
         if(!viewportWaitSince)viewportWaitSince=Date.now();
         if(Date.now()-viewportWaitSince<maxViewportWait)waitingForViewportErp=true;
-        else {for(const sku of unwaitedViewportPending)viewportTimedOutSkus.add(sku);viewportWaitSince=0;}
-      }else viewportWaitSince=0;
+        else if(wholeViewportNoErp)wholeViewportErpTimedOut=true;
+        else {for(const sku of unwaitedViewportPending)viewportTimedOutSkus.add(sku);viewportWaitSince=0;viewportSawErpReady=false;}
+      }else{viewportWaitSince=0;viewportSawErpReady=false;}
       const hasDelta=products.length>0||deltaObserved.length>0||deltaDiscover.length>0||deltaErpReady.length>0||deltaLabelHit.length>0||Object.keys(deltaDecisions).length>0;
       const shouldSendSample=!waitingForViewportErp||lastSampleSentAt===0||hasDelta||(Date.now()-lastSampleSentAt>=2500);
       const categoryName=textOf(globalScope.document.querySelector?.('h1')).slice(0,120);
@@ -666,10 +689,10 @@
         if(pageHidden&&result.available){if(newObserved)zeroNewObserved=0;else zeroNewObserved++;}
       }
       if(revisitPendingOnly&&pending.size===0)return done(msg,true,'pending_revisit_done','','',[]);
+      if(wholeViewportErpTimedOut)return done(msg,false,'erp_not_loading','','',[...pending]);
       if(pageHidden&&zeroNewObserved>=8){zeroNewObserved=0;const waiting=await reportWait('no_new_sku');if(waitStopped(waiting))return;await wait(BACKGROUND_RETRY_MS);sample--;continue;}
       const staleMinutes=Math.max(Number(ack.hud?.noNewSkuMinutes)||0,(Date.now()-lastNewSkuAt>=STALE_NO_NEW_SKU_MS)?Math.floor((Date.now()-lastNewSkuAt)/60000):0);
       if(waitingForViewportErp){
-        viewportWaitPolls++;
         if(ack.hud||canMountHud()){
           const nowTime=new Date().toLocaleTimeString('zh-CN',{hour12:false});
           const baseHud=ack.hud||{};
@@ -677,7 +700,9 @@
           const maxSec=Math.round(maxViewportWait/1000);
           const statusText=staleMinutes>=2
             ?`采集页仍有响应，已 ${staleMinutes} 分钟未发现新商品${pageHidden?'（后台可能被限流，建议切回前台）':''}`
-            :`等待本屏毛子 ERP 加载（${unwaitedViewportPending.length} 件待出卡 · ${waitSec}/${maxSec}s）`;
+            :wholeViewportNoErp
+              ?`等待毛子 ERP 加载（本屏 ${unwaitedViewportPending.length} 件均未出卡 · 已等 ${waitSec}/${maxSec}s）`
+              :`等待本屏毛子 ERP 加载（${unwaitedViewportPending.length} 件待出卡 · ${waitSec}/${maxSec}s）`;
           updateCategoryHud({...baseHud,pending:pending.size,observed:baseHud.observed??observed.size,noNewSkuMinutes:staleMinutes,pageHidden,savedAt:nowTime,statusText});
         }
         await wait(pageHidden?BACKGROUND_SETTLE_MS:VIEWPORT_POLL_MS);sample--;continue;
@@ -692,7 +717,7 @@
       const reachedEnd = confirmedBottom && stable >= 2 && visible(endMarker);
       if(revisitPendingOnly&&(nextUrl||reachedEnd||scrolls>=REVISIT_MAX_SCROLLS||isMemoryHigh())){
         if(pending.size&&reviewPasses<1){
-          reviewPasses++;scrolls=0;viewportWaitSince=0;viewportTimedOutSkus.clear();
+          reviewPasses++;scrolls=0;viewportWaitSince=0;viewportSawErpReady=false;viewportTimedOutSkus.clear();
           globalScope.scrollTo(0,0);stable=0;bottomStable=0;bottomSince=0;lastHeight=-1;
           await wait(settle());continue;
         }
@@ -701,7 +726,7 @@
       if(nextUrl||reachedEnd){
         if(pending.size&&reviewPasses<MAX_REVIEW_PASSES){
           reviewPasses++;const reviewAck=await reportWait('review_pending');if(waitStopped(reviewAck))return;
-          viewportWaitSince=0;viewportTimedOutSkus.clear();
+          viewportWaitSince=0;viewportSawErpReady=false;viewportTimedOutSkus.clear();
           globalScope.scrollTo(0,0);stable=0;bottomStable=0;bottomSince=0;lastHeight=-1;
           await wait(settle());continue;
         }
@@ -723,7 +748,7 @@
       if(pageHidden&&atBottom){if(confirmedBottom){const waiting=await reportWait('hidden_bottom');if(waitStopped(waiting))return;}await wait(confirmedBottom?BACKGROUND_RETRY_MS:BACKGROUND_SETTLE_MS);sample--;continue;}
       if (sample === MAX_SAMPLES - 1 || scrolls >= MAX_SCROLLS) break;
       const viewportHasTargetPending = (result.viewportSkus||[]).some(sku=>pending.has(sku));
-      const fastSkip = !pageHidden && result.available && (result.viewportSkus?.length||0) > 0 && (result.viewportPendingSkus?.length||0) === 0 && (result.viewportUnobservedSkus?.length||0) === 0 && !viewportHasTargetPending && deltaObserved.length === 0 && products.length === 0 && (revisitPendingOnly || pending.size === 0) && !confirmedBottom && !atBottom;
+      const fastSkip = !pageHidden && result.available && (result.viewportSkus?.length||0) > 0 && (result.viewportPendingSkus?.length||0) === 0 && (result.viewportUnobservedSkus?.length||0) === 0 && !viewportHasTargetPending && deltaObserved.length === 0 && products.length === 0 && !confirmedBottom && !atBottom;
       if(ack.hud||canMountHud()){
         const nowTime=new Date().toLocaleTimeString('zh-CN',{hour12:false});
         const baseHud=ack.hud||{};
@@ -734,7 +759,7 @@
             :revisitPendingOnly
               ?`正在回查原页未就绪 ERP（待复查 ${pending.size} 件）`
               :fastSkip
-                ?`快进跳过已查商品（第${baseHud.pageNum||1}页）`
+                ?(pending.size>0?`正在快进越过已查商品（追赶进度 · 已查 ${observed.size} · 待复查 ${pending.size}）`:`正在快进越过已查商品（追赶进度 · 第${baseHud.pageNum||1}页 · 已查 ${observed.size}）`)
                 :pageHidden
                   ?'后台扫描中…'
                   :`正在扫描第${baseHud.pageNum||1}页 · 待复查 ${pending.size}`;
@@ -742,6 +767,7 @@
       }
       const scrollStep = fastSkip ? Math.max(320, Math.floor((globalScope.innerHeight||800) * FAST_SKIP_SCROLL_RATIO)) : Math.max(200, Math.floor((globalScope.innerHeight||800) * NORMAL_SCROLL_RATIO));
       const beforeScroll=globalScope.scrollY;globalScope.scrollBy(0, scrollStep);
+      viewportWaitSince=0;viewportSawErpReady=false;
       if(pageHidden&&Math.abs(globalScope.scrollY-beforeScroll)<5){const waiting=await reportWait('scroll_stalled');if(waitStopped(waiting))return;await wait(BACKGROUND_RETRY_MS);sample--;continue;}
       scrolls++;
       await wait(fastSkip ? FAST_SKIP_SETTLE_MS : settle());
@@ -750,7 +776,7 @@
   }
   function done(msg, complete, reason, nextUrl = '', verification = '', pendingSkus = null) {
     const requested = core.exactPageUrl(msg.categoryUrl);
-    const doneNote=reason==='next_page_available'?'正在翻至下一页…':reason==='pending_revisit_done'?(complete?'原页待复查商品已完成':'原页回查结束，仍有 ERP 未就绪'):complete?'本类目已扫到底':'扫描已暂停';
+    const doneNote=reason==='next_page_available'?'正在翻至下一页…':reason==='pending_revisit_done'?(complete?'原页待复查商品已完成':'原页回查结束，仍有 ERP 未就绪'):reason==='erp_not_loading'?'毛子 ERP 持续未加载，已保留进度并暂停':complete?'本类目已扫到底':'扫描已暂停';
     updateCategoryHud({statusText:doneNote});
     const result = { type: 'categoryPageDone', batchId: msg.batchId, attemptId: msg.attemptId, categoryUrl: requested, ...(nextUrl ? { nextUrl } : {}), ...(verification?{verificationDetail:verification}:{}), ...(Array.isArray(pendingSkus)?{pendingSkus}:{}), complete, reason };
     return new Promise((resolve) => globalScope.chrome.runtime.sendMessage(result, (res) => { if(res?.hud)updateCategoryHud(res.hud); resolve(result); }));
