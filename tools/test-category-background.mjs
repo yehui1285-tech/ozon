@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.6.96',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.6.97',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -950,7 +950,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.6.96');
+assert.equal(hudSample.hud.version, '0.6.97');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);
@@ -1187,13 +1187,16 @@ await runner.handle({
   complete: false,
   reason: 'next_page_available',
   nextUrl: `${synUrl1}&page=2`,
-  syntheticPagination: true
+  syntheticPagination: true,
+  pageDiscoveredSkus: ['96001', '96002']
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 batch = (await runner.handle({ type: 'categoryGet' })).batch;
 assert.equal(batch.stores[0].pageUrl, `${synUrl1}&page=2`);
 assert.equal(batch.stores[0].syntheticPage, true);
+assert.deepEqual(Array.from(batch.stores[0].lastPageDiscoveredSkus || []), ['96001', '96002']);
 const synStartMsg = [...sentMessages].reverse().find(x => x.message.type === 'categoryScanStart' && x.message.categoryUrl === `${synUrl1}&page=2`);
 assert.equal(synStartMsg?.message.syntheticPage, true);
+assert.deepEqual(Array.from(synStartMsg?.message.previousPageSkus || []), ['96001', '96002']);
 assert.ok(batch.diagnosticEvents.some(e => e.detail.includes('无限流主动切下一页')));
 // Simulate Ozon redirecting out-of-range page=2 back to page=1 on navigation complete
 await runner.onUpdated(batch.tabId, { status: 'complete' }, { id: batch.tabId, url: synUrl1, status: 'complete' });

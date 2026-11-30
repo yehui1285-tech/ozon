@@ -6,7 +6,7 @@
   const FORCE_NEXT_PAGE_SCROLLS = 65;
   const REVISIT_MAX_SCROLLS = FORCE_NEXT_PAGE_SCROLLS + 20;
   const FORCE_NEXT_PAGE_SKUS = 180;
-  const SYNTHETIC_NEXT_PAGE_SKUS = 108;
+  const SYNTHETIC_NEXT_PAGE_SKUS = 54;
   const MEMORY_RECYCLE_RATIO = 0.85;
   const MEMORY_RECYCLE_BYTES = 1800 * 1024 * 1024;
   const FAST_SKIP_SETTLE_MS = 700;
@@ -430,8 +430,11 @@
         .chud-actions button:hover:not(:disabled){border-color:#7d8ee6;color:#245be9}
         .chud-actions button:disabled{opacity:.5;cursor:not-allowed}
         .chud-actions .chud-primary{color:#fff;border:0;background:linear-gradient(135deg,#245be9,#746fd9)}
+        .chud-actions button.chud-primary:hover:not(:disabled){color:#fff;filter:brightness(1.08);box-shadow:0 4px 12px rgba(36,91,233,.28)}
         .chud-actions .chud-warn{color:#8a5800;background:#fff7df;border-color:#f0cf7b}
+        .chud-actions button.chud-warn:hover:not(:disabled){color:#6e4500;background:#ffefc2;border-color:#e2b84e}
         .chud-actions .chud-stop{color:#a82b45;background:#fff0f2;border-color:#ffd5de}
+        .chud-actions button.chud-stop:hover:not(:disabled){color:#8f1d35;background:#ffe0e6;border-color:#f4a8b8}
         .chud-status{margin-top:8px;padding:6px 8px;border-radius:8px;background:#eef1f8;color:#556380;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
         .chud-status.warn{background:#fff7df;color:#8a5800;border:1px solid #f0cf7b}
         .chud-foot{margin-top:6px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#6b7a94;padding:0 2px}
@@ -607,7 +610,8 @@
       return done(msg, false, 'wrong_category_page');
     }
     const initialKnownSkus = new Set([...(msg.observedSkus||[]), ...(msg.pendingSkus||[])]);
-    const tabDiscoveredSkus = new Set(), tabNewDiscoveredSkus = new Set();
+    const prevPageCompareSkus = Array.isArray(msg.previousPageSkus) && msg.previousPageSkus.length ? new Set(msg.previousPageSkus) : initialKnownSkus;
+    const tabDiscoveredSkus = new Set(), tabNewVsPreviousPageSkus = new Set();
     const sentObserved = new Set(msg.observedSkus||[]), sentDiscovered = new Set(), sentErpReady = new Set(), sentLabelHit = new Set(), sentDecisions = new Map();
     let scrolls = 0, stable = 0, bottomStable = 0, lastHeight = -1, noListPolls = 0,ambiguousPolls=0,reviewPasses=0,bottomSince=0,previousHidden=hidden(),zeroNewObserved=0,pageNewObserved=0;
     let recheckFromTop=!!msg.recheckFromTop;
@@ -655,7 +659,7 @@
         await wait(pageHidden?BACKGROUND_SETTLE_MS:LIST_WAIT_MS);sample--;continue;
       }
       noListPolls = 0;
-      for(const sku of result.discoverSkus||[]){tabDiscoveredSkus.add(sku);if(!initialKnownSkus.has(sku))tabNewDiscoveredSkus.add(sku);}
+      for(const sku of result.discoverSkus||[]){tabDiscoveredSkus.add(sku);if(!prevPageCompareSkus.has(sku))tabNewVsPreviousPageSkus.add(sku);}
       const newObserved=result.observedSkus.some(sku=>!observed.has(sku));
       for(const sku of result.pendingSkus)if(!observed.has(sku))pending.add(sku);
       for(const sku of result.observedSkus){observed.add(sku);pending.delete(sku)}
@@ -747,7 +751,7 @@
         if(pending.size)return done(msg,false,'pending_cards','','',[...pending]);
         return nextUrl?done(msg,false,'next_page_available',nextUrl,'',[...pending]):done(msg,true,'visible_catalog_end','','',[...pending]);
       }
-      if(isSyntheticPage&&!revisitPendingOnly&&!pageHidden&&confirmedBottom&&stable>=5&&!nextUrl&&tabNewDiscoveredSkus.size===0){
+      if(isSyntheticPage&&!revisitPendingOnly&&!pageHidden&&confirmedBottom&&stable>=5&&!nextUrl&&tabNewVsPreviousPageSkus.size===0){
         return done(msg,true,'visible_catalog_end','','',[...pending]);
       }
       const softPaginate = !revisitPendingOnly && pending.size===0 && (scrolls>=PROACTIVE_NEXT_PAGE_SCROLLS || pageNewObserved>=PROACTIVE_NEXT_PAGE_SKUS);
@@ -760,10 +764,10 @@
         if(syntheticPaginate){
           const syntheticNextUrl=core.nextPageUrl?.(url)||'';
           if(syntheticNextUrl){
-            if(isSyntheticPage&&tabNewDiscoveredSkus.size===0){
+            if(isSyntheticPage&&tabNewVsPreviousPageSkus.size===0){
               if(!pageHidden)return done(msg,true,'visible_catalog_end','','',[...pending]);
             }else{
-              return done(msg,false,'next_page_available',syntheticNextUrl,'',[...pending],{syntheticPagination:true});
+              return done(msg,false,'next_page_available',syntheticNextUrl,'',[...pending],{syntheticPagination:true,pageDiscoveredSkus:[...tabDiscoveredSkus].slice(0,120)});
             }
           }
         }

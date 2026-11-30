@@ -522,6 +522,7 @@ const updatePollList = (idx, ready) => {
   pollListEl.children.forEach(c => { c.parentElement = pollListEl; });
 };
 updatePollList(0, false);
+bg.location.href = 'https://www.ozon.ru/category/demo-123/?page=1000';
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [pollListEl] : [];
 backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'no-600-cap', categoryUrl: bg.location.href }, {}, () => {});
 await new Promise(setImmediate);
@@ -547,6 +548,7 @@ wake('no-600-cap');
 await new Promise(setImmediate);
 assert.equal(scrollSteps.length, scrollsBefore611, 'still waits on delayed card even after >610 cumulative viewport polls');
 backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'no-600-cap' }, {}, () => {});
+bg.location.href = 'https://www.ozon.ru/category/demo-123/';
 
 // V1.77-3: Observed-only catch-up fastSkip works even when off-screen pending.size > 0, and brakes cleanly on unobserved card.
 reported.length = 0;
@@ -632,22 +634,24 @@ mockPauseCb({ ok: false, error: '后台拒绝测试错误' });
 assert.equal(nodesByAttr.get('status').textContent, '后台拒绝测试错误', 'HUD error stays visible when background rejects');
 assert.equal(nodesByAttr.get('status').classList.contains('warn'), true);
 
-// V1.78-1: China-zone infinite scroll (no DOM next-page link) triggers clean synthetic pagination to &page=2 at SYNTHETIC_NEXT_PAGE_SKUS (108).
+// V1.78-1 / V1.79: China-zone infinite scroll triggers clean synthetic pagination to &page=2 at SYNTHETIC_NEXT_PAGE_SKUS (54) and returns pageDiscoveredSkus.
 reported.length = 0;
 timers.clear();
 bg.scrollY = 0;
 bg.document.hidden = false;
 bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500';
-const syntheticCardsBatch1 = Array.from({ length: 110 }, (_, idx) => card(String(95000 + idx), `china-${idx}`, '无标签'));
+const syntheticCardsBatch1 = Array.from({ length: 56 }, (_, idx) => card(String(95000 + idx), `china-${idx}`, '无标签'));
 const syntheticList = makeEl({ widget: 'tileGridDesktop', children: syntheticCardsBatch1 });
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [syntheticList] : [];
 bg.chrome.runtime.sendMessage = (m, cb) => { reported.push(m); cb({ ok: true }); };
 backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'syn-p1', categoryUrl: bg.location.href }, {}, () => {});
 await new Promise(setImmediate);
 const synDone1 = reported.find(m => m.type === 'categoryPageDone');
+assert.equal(context.OzonCategoryScanner.SYNTHETIC_NEXT_PAGE_SKUS, 54);
 assert.equal(synDone1?.reason, 'next_page_available', 'synthesizes page=2 once per-tab discovered SKUs reach SYNTHETIC_NEXT_PAGE_SKUS');
 assert.equal(synDone1?.nextUrl, 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=2');
 assert.equal(synDone1?.syntheticPagination, true);
+assert.equal(synDone1?.pageDiscoveredSkus?.length, 56);
 
 // V1.78-2: Synthetic page=2 with 0 newly discovered SKUs completes catalog cleanly instead of paging to 1000.
 reported.length = 0;
@@ -702,5 +706,31 @@ for (let i = 0; i < 10 && !reported.some(m => m.type === 'categoryPageDone'); i+
 const synEmptyDone = reported.find(m => m.type === 'categoryPageDone');
 assert.equal(synEmptyDone?.complete, true);
 assert.equal(synEmptyDone?.reason, 'visible_catalog_end');
+
+// V1.79-1: Resumed batch with historical observedSkus still advances page=2 -> page=3 when page=2 differs from previousPageSkus.
+reported.length = 0;
+timers.clear();
+bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=2';
+const resumePage1Skus = Array.from({ length: 54 }, (_, idx) => String(96000 + idx));
+const resumePage2Skus = Array.from({ length: 54 }, (_, idx) => String(96036 + idx));
+const resumePage2Cards = resumePage2Skus.map((sku, idx) => card(sku, `resume-p2-${idx}`, '无标签'));
+const resumePage2List = makeEl({ widget: 'tileGridDesktop', children: resumePage2Cards });
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [resumePage2List] : [];
+backgroundListener({
+  type: 'categoryScanStart',
+  batchId: 'hidden-b',
+  attemptId: 'syn-resume-p2',
+  categoryUrl: bg.location.href,
+  syntheticPage: true,
+  previousPageSkus: resumePage1Skus,
+  observedSkus: [...resumePage1Skus, ...resumePage2Skus, ...Array.from({ length: 380 }, (_, idx) => String(97000 + idx))],
+}, {}, () => {});
+await new Promise(setImmediate);
+const synResumeDone = reported.find(m => m.type === 'categoryPageDone');
+assert.equal(synResumeDone?.reason, 'next_page_available', 'must advance to page=3 when page=2 differs from page=1 even if all page=2 SKUs were in legacy observedSkus');
+assert.equal(synResumeDone?.nextUrl, 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=3');
+
+// V1.79-2: HUD hover contrast guard keeps white text on primary blue gradient button.
+assert.ok(categoryScanner.includes('button.chud-primary:hover:not(:disabled){color:#fff'), 'HUD primary button hover keeps readable white text');
 
 console.log('category scanner real-core synthetic DOM tests passed');

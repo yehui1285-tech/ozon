@@ -1,10 +1,15 @@
 # Ozon 当前状态
 
-更新时间：2026-11-30（用户确认工作台 V1.78 已成功部署上线并通过线上验收，源码 `07e3449`，含 V1.77 改动及内嵌扩展 `v0.6.96`；独立分享版 `0.6.96` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
+更新时间：2026-11-30（已完成工作台 V1.79 本地源码提交 `972de72` 含内嵌扩展 `v0.6.97`，**工作台线上部署待由 Codex 发布**；独立分享版 `0.6.97` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
 用途：新对话快速续接。详细过程按需查 [CHANGELOG](CHANGELOG.md) 和 [历史入口](docs/history/README.md)，不把历史待办当作当前任务。
 
 ## 当前版本与结论
 
+- V1.79 / 0.6.97（工作台本地已提交并构建 `972de72`，**待 Codex 发布上线**；双版独立包已构建，**无新增 D1 数据库迁移**）：
+  - **类目悬浮窗按钮悬停对比度修复**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L429-L437) 提升 `button.chud-primary:hover:not(:disabled)`（及 `.chud-warn` / `.chud-stop`）样式优先级，悬停「继续 / 暂停」时文字严格保持白色高对比并配合微提亮与柔和阴影，彻底解决蓝字融进蓝紫渐变背景的问题；独立分享版同步生效。
+  - **缩小合成切页步长，大幅减少跨页重复快进**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L9) 将 `SYNTHETIC_NEXT_PAGE_SKUS` 从 `108` 下调至 `54`（更贴近 Ozon 真实翻页增量，切页后重叠重复屏数减少约 75%）。
+  - **修复续扫大类目在 `&page=2` 误判“已到底”的问题**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L612-L770) 与 [category-background.js](ozon-erp-collector-extension/category-background.js#L616-L1175) 改为对比「当前页发现 SKU」与上一页传来的 `previousPageSkus`（`tabNewVsPreviousPageSkus`）来判定页面是否真的见底停滞，不再把“历史上已查过 `observedSkus`”误判为类目到底，并在 `next_page_available`（含 `syntheticPagination: true`）跨页传递 `pageDiscoveredSkus`。
+  - 双版 SHA-256：`ozon-erp-collector-extension.zip` = `6D841C3C246AE429BFF8CFD72475788BE093D1326D301284DDC9837ABD198245`；`ozon-standalone-extension.zip` = `34264630CB9C4E575E4D36EF9FF36152A8ACEF32F9FF99B30CCE5BC8470AD138`（已验证独立分享版含悬停修复与 `SYNTHETIC_NEXT_PAGE_SKUS = 54` 且零工作台泄漏）；回滚备份 `_备份_20261130_v179_hud_hover_and_pagination_tune_before`。
 - V1.78 / 0.6.96（用户确认工作台 V1.78 已上线并通过线上验收，源码 `07e3449`，**无新增 D1 数据库迁移**；双版独立包已构建）：
   - **无限流自动按真实分页 `&page=N` 切换，根治 480 件白屏重头滚**：[category-core.js](ozon-erp-collector-extension/category-core.js) 新增 `nextPageUrl`（保留 `category` 与 `currency_price` 拼出严格递进的 `page + 1`，已同步工作台 `lib/ozon-pool/category-core.js` 与 `shared-core-lock.json`）；[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 统计本标签页累计发现商品 `tabDiscoveredSkus`，当 DOM 无显式「下一页」按钮且达到 `SYNTHETIC_NEXT_PAGE_SKUS = 108`（或高内存）时，主动以干净新标签页切换到 `page + 1`（`syntheticPagination: true`），每页恒定仅占低内存而不重滚第 1 页前 450 件。
   - **合成翻页尾页安全收敛**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 与 [category-background.js](ozon-erp-collector-extension/category-background.js) 在进入合成 `page=N` 时自动识别 3 类尾页信号并正常完成类目（进入原页待复查回查或切换下一类目）：① Ozon 将越界页重定向回更小页码（扫描器入口与 `onUpdated` 的 `synthetic_page_end`）；② 合成页整页新增发现 `tabNewDiscoveredSkus.size === 0`；③ 合成页列表空载超过 `8` 次轮询。
@@ -86,6 +91,9 @@
 
 ## 当前待验收与已知边界
 
+- 待线上部署与现场实测（V1.79 / 0.6.97）：工作台 `V1.79` 本地提交 `972de72` 待 Codex 部署上线；覆盖重载 `v0.6.97` / 独立分享版 `0.6.97` 后，重点在真实 Ozon 页面验收：
+  1. **悬停可读性**：鼠标悬停左下角悬浮窗「继续 / 暂停」「跳过类目」「停止」三按钮时文字清晰不融色；
+  2. **切页重复更少 + 续扫不误停**：中国专区（如 `?category=13500`）滚满 ~54 件主动切下一页后重复快进屏数明显减少；对曾扫描 ~480 件的断点续扫到 `&page=2` 时继续向 `&page=3/4...` 推进，不会误判 `completed`。
 - 待现场实测（V1.78 / 0.6.96，含 V1.77）：工作台 `V1.78`（`07e3449`）已上线并通过线上验收，在浏览器覆盖重载 `v0.6.96` / 独立分享版 `0.6.96` 后，建议在真实 Ozon 中国专区（如 `?category=13500`）与普通类目页实测闭环：
   1. **无限流连续自动翻页**：在没有显式「下一页」按钮的中国专区开扫，确认滚到 `~108` 件左右主动新建标签页切至 `&page=2`、`&page=3`…，地址栏显示页码递增、不再出现“扫 480 件就白屏重开 `&page=1` 从头滚”；
   2. **左下角 HUD 3 时刻直控**：在「正在滚动」「等待毛子 ERP」「刚切下一页/重建标签页」时刻点左下角 `暂停 / 继续 / 跳过类目 / 停止 / 返回管理页 ↗`，确认立即停滚并在下一轮 `onAlarm` 巡检后保持暂停；

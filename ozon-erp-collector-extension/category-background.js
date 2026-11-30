@@ -580,6 +580,7 @@
     task.unresolvedErpCount = unresolved.length;
     if (unresolved.length > 0) task.note = `有 ${unresolved.length} 件 ERP 未就绪`;
     delete task.syntheticPage;
+    delete task.lastPageDiscoveredSkus;
     diagnosticEvent(batch, 'category_complete', unresolved.length ? `有 ${unresolved.length} 件 ERP 未就绪` : '');
     task.status = "completed"; task.exhausted = true; delete task.waitSince; delete task.waitReason;
     await advance(batch);
@@ -612,7 +613,7 @@
     const pageNativeHidden=batch.backgroundExperiment?await nativePageHidden(batch.tabId):false;
     const targetPage=pageUrl(task);
     const pagePending=task.pendingByPage?(task.pendingByPage[targetPage]?.skus||[]):(task.pendingSkus||[]);
-    const ack=await bounded(chrome.tabs.sendMessage(batch.tabId,{type:'categoryScanStart',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:targetPage,options:batch.options,observedSkus:task.observedSkus||[],pendingSkus:pagePending,syntheticPage:task.syntheticPage===true,revisitPendingOnly:task.revisitingPendingPage===targetPage,recheckFromTop:!!task.pendingCount&&!task.pendingSkus?.length,pageNativeHidden,hud:hudSummary(batch)}));
+    const ack=await bounded(chrome.tabs.sendMessage(batch.tabId,{type:'categoryScanStart',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:targetPage,options:batch.options,observedSkus:task.observedSkus||[],pendingSkus:pagePending,previousPageSkus:Array.isArray(task.lastPageDiscoveredSkus)?task.lastPageDiscoveredSkus:[],syntheticPage:task.syntheticPage===true,revisitPendingOnly:task.revisitingPendingPage===targetPage,recheckFromTop:!!task.pendingCount&&!task.pendingSkus?.length,pageNativeHidden,hud:hudSummary(batch)}));
     if(!ack?.ok)throw Error('扫描器未确认启动');
   }
   async function openCurrent(batch, create = false) {
@@ -931,7 +932,7 @@
           if (!batch) return { ok: true, batch: null };
           await stopScanner(batch);
           const active = currentStore(batch);
-          if (active) delete active.syntheticPage;
+          if (active) { delete active.syntheticPage; delete active.lastPageDiscoveredSkus; }
           if (active?.status === 'scanning') active.status = active.pendingCount || active.observedCount ? 'partial' : 'pending';
           batch.status = m.type === "categoryStop" ? "stopped" : "paused";
           batch.message = m.type === "categoryStop" ? "已停止" : "已暂停";
@@ -997,7 +998,7 @@
             } else await switchTask(batch,batch.resumeIndex);
             return {ok:true,batch:clone(batch),hud:hudSummary(batch)};
           }
-          if (currentStore(batch)) {const task=currentStore(batch);task.status = "scanning";delete task.note;delete task.waitSince;delete task.waitReason;delete task.syntheticPage;}
+          if (currentStore(batch)) {const task=currentStore(batch);task.status = "scanning";delete task.note;delete task.waitSince;delete task.waitReason;delete task.syntheticPage;delete task.lastPageDiscoveredSkus;}
           batch.status = "running"; batch.message = "继续扫描"; await openCurrent(batch); return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
         case "categoryTaskResume":
         case "categoryTaskSkip":
@@ -1008,7 +1009,7 @@
           if (matches.length !== 1) throw Error('未找到唯一的类目卡片');
           const {task,index} = matches[0];
           const active = currentStore(batch);
-          if (active) delete active.syntheticPage;
+          if (active) { delete active.syntheticPage; delete active.lastPageDiscoveredSkus; }
           if (active?.status === 'scanning') active.status = active.pendingCount || active.observedCount ? 'partial' : 'pending';
           if (m.type === 'categoryTaskResume') {
             if (task.removedFromQueue || ['completed','skipped'].includes(task.status)) throw Error('已完成或已移出队列的类目不能继续');
@@ -1167,7 +1168,7 @@
             const oldPageUrl=pageUrl(task);
             const preservedCount=Number(task.pendingByPage?.[oldPageUrl]?.skus?.length||0);
             const oldTab=batch.tabId==null?null:await chrome.tabs.get(batch.tabId).catch(()=>null);
-            task.visitedPages.push(oldPageUrl); task.pageUrl = nextUrl;if(hasPagePrice(batch.options))task.pagePriceStatus='pending';delete task.revisitingPendingPage;delete task.lastRecycleErpReadyCount;task.zeroGainRecycleCount=0;task.syntheticPage=m.syntheticPagination===true;syncPendingByPage(task,null,null);task.crashRecoveryCount=0;task.memoryRecycleCount=0;batch.noResponseCount=0;delete task.waitSince;delete task.waitReason; if(preservedCount>0)diagnosticEvent(batch,'pending_preserved_on_paginate',`保留上一页 ${preservedCount} 件待复查 SKU`); phase(batch,'waiting',preservedCount>0?`已保留上一页 ${preservedCount} 件待复查 SKU，继续扫描下一页`:'继续扫描下一页'); await stopScanner(batch); diagnosticEvent(batch,'tab_recycled',m.syntheticPagination===true?'无限流主动切下一页释放内存':'翻页重建标签页释放内存'); batch.attemptId=uuid();batch.watchdogSince=now();batch.recoveryAttempts=0;const fresh=await replaceTaskTab(batch,nextUrl,oldTab);await enableFocusExperiment(batch);await save(batch);
+            task.visitedPages.push(oldPageUrl); task.pageUrl = nextUrl;if(hasPagePrice(batch.options))task.pagePriceStatus='pending';delete task.revisitingPendingPage;delete task.lastRecycleErpReadyCount;task.zeroGainRecycleCount=0;task.syntheticPage=m.syntheticPagination===true;if(m.syntheticPagination===true){task.lastPageDiscoveredSkus=Array.isArray(m.pageDiscoveredSkus)?m.pageDiscoveredSkus.filter(s=>/^\d{1,24}$/.test(String(s))).slice(0,120):[];}else delete task.lastPageDiscoveredSkus;syncPendingByPage(task,null,null);task.crashRecoveryCount=0;task.memoryRecycleCount=0;batch.noResponseCount=0;delete task.waitSince;delete task.waitReason; if(preservedCount>0)diagnosticEvent(batch,'pending_preserved_on_paginate',`保留上一页 ${preservedCount} 件待复查 SKU`); phase(batch,'waiting',preservedCount>0?`已保留上一页 ${preservedCount} 件待复查 SKU，继续扫描下一页`:'继续扫描下一页'); await stopScanner(batch); diagnosticEvent(batch,'tab_recycled',m.syntheticPagination===true?'无限流主动切下一页释放内存':'翻页重建标签页释放内存'); batch.attemptId=uuid();batch.watchdogSince=now();batch.recoveryAttempts=0;const fresh=await replaceTaskTab(batch,nextUrl,oldTab);await enableFocusExperiment(batch);await save(batch);
             const liveTab=await chrome.tabs.get(fresh.id).catch(()=>null);
             if(liveTab?.status==='complete'&&pageMatches(liveTab.url,task)&&!liveTab.pendingUrl&&!liveTab.frozen&&!liveTab.discarded){
               try{await startScanner(batch,task);}catch{await waitStatus(batch,'新采集页等待读取器响应，正在自动检查。');}

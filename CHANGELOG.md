@@ -1,5 +1,24 @@
 # CHANGELOG.md - Ozon 项目续接记录
 
+## 2026-11-30 - V1.79 / 0.6.97 修复悬浮窗主按钮悬停白字融底、缩短合成切页步长（54 件）并修复续扫历史类目误判到底（双版 `0.6.97` 已构建，工作台 `V1.79` 本地提交待部署）
+
+- 变更背景与目标：
+  - 基于用户真实测试 `v0.6.96` 的两项反馈及诊断日志定位：① 鼠标悬停左下角悬浮窗「继续 / 暂停」主按钮时通用 `.chud-actions button:hover` 将文字染成蓝色、与蓝紫渐变底融为一体；② `SYNTHETIC_NEXT_PAGE_SKUS = 108` 大于 Ozon 单页步长（约 36 件），导致切页后前 ~72 件都在快进重复品；③ 续扫此前已滚过 480 件的中国专区 `?category=13500` 时，因 `&page=2` 全部落入历史 `observedSkus` 而被 `tabNewDiscoveredSkus.size === 0` 误判为类目已扫到底。
+- 关键改动（工作台 `V1.79` + 扩展 + 独立分享版 `0.6.97`）：
+  - `ozon-erp-collector-extension/category-scanner.js`：
+    - 补齐 `button.chud-primary:hover:not(:disabled)`（及 `.chud-warn` / `.chud-stop`）显式悬停规则，保持蓝紫按钮悬停白字清晰高亮。
+    - `SYNTHETIC_NEXT_PAGE_SKUS` 由 `108` 下调至 `54`，减少切页后无效重复快进。
+    - 合成页尾页对比从「历史全量 `observedSkus`」改为「上一页 `previousPageSkus`」（无传入时回退 `initialKnownSkus`），触发合成翻页时携带 `pageDiscoveredSkus`。
+  - `ozon-erp-collector-extension/category-background.js`：记录 `task.lastPageDiscoveredSkus` 并随 `categoryScanStart` 下发 `previousPageSkus`；结束、暂停、停止或恢复时清理该临时页对比字段。
+  - 版本与测试：`0.6.96 → 0.6.97` / `V1.78 → V1.79`；补充 `tools/test-category-scanner.mjs`（含历史 480 已查续扫 `page=2 → page=3` 推进及 CSS 悬停白字回归断言）与 `tools/test-category-background.mjs`（`lastPageDiscoveredSkus` / `previousPageSkus` 透传断言）。
+- 验证结果：
+  - `powershell -ExecutionPolicy Bypass -File tools\build-release.ps1`、`git checkout -- local-crop-tool.zip`、`node tools/test-1688-extension.mjs`、`node tools/test-pinduoduo-agent.mjs` 全部通过；独立分享版生成 `41` 个文件并验证含悬停白字规则与 `SYNTHETIC_NEXT_PAGE_SKUS = 54`。
+  - 工作台 `972de72`：`sync-workbench-core.mjs --check`、`npm run check:ozon-shared`、`npx tsc --noEmit`、`node scripts/check-release-version.mjs 07e34491b3eaca9758ebfab8c88d44b8b711d7f3`（`V1.78 → V1.79`）、`node --test tests/*.test.mjs`（`276` 通过 / `0` 失败）、`npm.cmd run build` 全部通过；无新增 D1 迁移。
+  - 双版扩展 ZIP SHA-256：
+    - `ozon-erp-collector-extension.zip`（与工作台 `lib/ozon/extension-zip.txt` 一致）：`6D841C3C246AE429BFF8CFD72475788BE093D1326D301284DDC9837ABD198245`
+    - `ozon-standalone-extension.zip`：`34264630CB9C4E575E4D36EF9FF36152A8ACEF32F9FF99B30CCE5BC8470AD138`
+  - 回滚备份：`_备份_20261130_v179_hud_hover_and_pagination_tune_before`（轮换移除最旧非保护备份 `_备份_20261128_v175_single_row_pricing_and_pool_meta_cache_before`，常规 `_备份_*` 保持 5 个）。
+
 ## 2026-11-30 - V1.78 / 0.6.96 无限流合成 `&page=N` 恒定内存自动翻页与低增量重建熔断（工作台已上线）
 
 - 变更背景与目标：
