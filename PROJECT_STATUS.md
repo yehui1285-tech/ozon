@@ -1,11 +1,11 @@
 # Ozon 当前状态
 
-更新时间：2026-11-30（已完成工作台 V1.79 本地源码提交 `972de72` 含内嵌扩展 `v0.6.97`，**工作台线上部署待由 Codex 发布**；独立分享版 `0.6.97` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
+更新时间：2026-11-30（用户确认工作台 V1.79 已成功部署上线并通过线上验收，源码 `972de72`，含内嵌扩展 `v0.6.97`；独立分享版 `0.6.97` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
 用途：新对话快速续接。详细过程按需查 [CHANGELOG](CHANGELOG.md) 和 [历史入口](docs/history/README.md)，不把历史待办当作当前任务。
 
 ## 当前版本与结论
 
-- V1.79 / 0.6.97（工作台本地已提交并构建 `972de72`，**待 Codex 发布上线**；双版独立包已构建，**无新增 D1 数据库迁移**）：
+- V1.79 / 0.6.97（用户确认工作台 V1.79 已上线并通过线上验收，源码 `972de72`，**无新增 D1 数据库迁移**；双版独立包已构建）：
   - **类目悬浮窗按钮悬停对比度修复**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L429-L437) 提升 `button.chud-primary:hover:not(:disabled)`（及 `.chud-warn` / `.chud-stop`）样式优先级，悬停「继续 / 暂停」时文字严格保持白色高对比并配合微提亮与柔和阴影，彻底解决蓝字融进蓝紫渐变背景的问题；独立分享版同步生效。
   - **缩小合成切页步长，大幅减少跨页重复快进**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L9) 将 `SYNTHETIC_NEXT_PAGE_SKUS` 从 `108` 下调至 `54`（更贴近 Ozon 真实翻页增量，切页后重叠重复屏数减少约 75%）。
   - **修复续扫大类目在 `&page=2` 误判“已到底”的问题**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L612-L770) 与 [category-background.js](ozon-erp-collector-extension/category-background.js#L616-L1175) 改为对比「当前页发现 SKU」与上一页传来的 `previousPageSkus`（`tabNewVsPreviousPageSkus`）来判定页面是否真的见底停滞，不再把“历史上已查过 `observedSkus`”误判为类目到底，并在 `next_page_available`（含 `syntheticPagination: true`）跨页传递 `pageDiscoveredSkus`。
@@ -91,7 +91,7 @@
 
 ## 当前待验收与已知边界
 
-- 待线上部署与现场实测（V1.79 / 0.6.97）：工作台 `V1.79` 本地提交 `972de72` 待 Codex 部署上线；覆盖重载 `v0.6.97` / 独立分享版 `0.6.97` 后，重点在真实 Ozon 页面验收：
+- 待现场实测（V1.79 / 0.6.97）：工作台 `V1.79`（`972de72`）已上线并通过线上验收，在浏览器覆盖重载 `v0.6.97` / 独立分享版 `0.6.97` 后，建议在真实 Ozon 页面验收：
   1. **悬停可读性**：鼠标悬停左下角悬浮窗「继续 / 暂停」「跳过类目」「停止」三按钮时文字清晰不融色；
   2. **切页重复更少 + 续扫不误停**：中国专区（如 `?category=13500`）滚满 ~54 件主动切下一页后重复快进屏数明显减少；对曾扫描 ~480 件的断点续扫到 `&page=2` 时继续向 `&page=3/4...` 推进，不会误判 `completed`。
 - 待现场实测（V1.78 / 0.6.96，含 V1.77）：工作台 `V1.78`（`07e3449`）已上线并通过线上验收，在浏览器覆盖重载 `v0.6.96` / 独立分享版 `0.6.96` 后，建议在真实 Ozon 中国专区（如 `?category=13500`）与普通类目页实测闭环：
