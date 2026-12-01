@@ -6,7 +6,8 @@
   const FORCE_NEXT_PAGE_SCROLLS = 65;
   const REVISIT_MAX_SCROLLS = FORCE_NEXT_PAGE_SCROLLS + 20;
   const FORCE_NEXT_PAGE_SKUS = 180;
-  const SYNTHETIC_NEXT_PAGE_SKUS = 72;
+  const SYNTHETIC_NEXT_PAGE_SKUS = 180;
+  const SYNTHETIC_CATCHUP_PAGE_SKUS = 72;
   const SYNTHETIC_MIN_NORMAL_SCROLLS = 8;
   const WAIT_VIEWPORT_BOTTOM_RATIO = 0.78;
   const WAIT_VIEWPORT_TOP_MIN_BOTTOM = 40;
@@ -35,7 +36,41 @@
   const recommendationHeading = /^(您可能喜欢|猜你喜欢|你可能喜欢|Вам может понравиться|Возможно, вам понравится|Рекомендуем также|You may also like)$/i;
   const headingSelector = 'h1,h2,h3,h4,[role="heading"],.tsHeadline600Large';
 
+  const cardParseCache = new WeakMap();
   function textOf(el) { return String(el?.innerText || el?.textContent || '').trim(); }
+  function cardTextSignature(text) {
+    const input = String(text || '');
+    let hash = 2166136261;
+    for (let i = 0; i < input.length; i++) {
+      hash ^= input.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return `${input.length}:${hash >>> 0}`;
+  }
+  function parseCardWithCache(card, raw, qualified) {
+    const sig = cardTextSignature(raw);
+    const cached = card && typeof card === 'object' ? cardParseCache.get(card) : null;
+    if (cached?.sig === sig) {
+      return { ...cached.base, commissions: [...(cached.base.commissions || [])], qualified };
+    }
+    const parsed = globalScope.OzonStoreScannerCore?.parseCardText(raw);
+    if (!parsed) return null;
+    // Category tiles often render the ERP fields without a colon. Keep this
+    // fallback local to the already isolated panel and each labeled line.
+    const lineValue = (label) => raw.match(new RegExp(`(?:^|\\n)[ \\t]*${label}[ \\t]*[:：]?[ \\t]*([^\\n]+)`, 'i'))?.[1]?.trim() || '';
+    const commissionLine = raw.match(/(?:^|\n)[ \t]*rFBS佣金[ \t]*[:：]?[ \t]*([^\n]+)/i)?.[1] || '';
+    const commissions = [...commissionLine.matchAll(/(\d+(?:[.,]\d+)?)\s*%/g)].map(m => `${m[1]}%`).slice(0, 3);
+    const base = {
+      ...parsed,
+      monthlySales: parsed.monthlySales || lineValue('月销量'),
+      fulfillment: parsed.fulfillment || lineValue('发货模式'),
+      dimensions: parsed.dimensions || lineValue('长\\s*宽\\s*高'),
+      weight: parsed.weight || lineValue('重\\s*量'),
+      commissions: parsed.commissions?.length ? [...parsed.commissions] : commissions,
+    };
+    if (card && typeof card === 'object') cardParseCache.set(card, { sig, base });
+    return { ...base, commissions: [...base.commissions], qualified };
+  }
   function verificationDetail(doc) {
     const title=String(doc?.title||'').trim();
     const body=textOf(doc?.body).slice(0,3000);
@@ -302,9 +337,10 @@
         const monthly=fieldLine('月销量');
         const fulfillment=fieldLine('发货模式');
         const loading=/(?:加载中|正在加载|loading|загрузка)/i.test(raw);
-        const realValue=value=>!!value&&!/^(?:暂无数据|暂无|无|--|—|-)$/i.test(value);
+        const terminalEmptyValue=value=>/^(?:暂无数据|暂无|无|--|—|-)$/i.test(value);
+        const realValue=value=>!!value&&!terminalEmptyValue(value);
         const supportedFulfillment=/(?:^|[\s,，/])(?:FBO|FBS|rFBS)(?:$|[\s,，/])/i.test(fulfillment);
-        const panelReady=realValue(monthly)&&/\d/.test(monthly)&&supportedFulfillment&&!loading;
+        const strictPanelReady=realValue(monthly)&&/\d/.test(monthly)&&supportedFulfillment&&!loading;
         const descendants=[];const visit=node=>{for(const child of node?.children||[]){descendants.push(child);visit(child)}};visit(card);
         const exactRows=descendants.filter(node=>visible(node)&&/^选品标签\s*[:：]\s*符合要求$/.test(textOf(node).replace(/\s+/g,' ').trim()));
         const exactBadge=exactRows.some(row=>{
@@ -321,7 +357,12 @@
           for(let parent=row.parentElement;parent&&parent!==card;parent=parent.parentElement)if(String(parent.tagName||'').toUpperCase()==='A')return false;
           return true;
         });
-        return {card,raw,panelReady,qualified:exactBadge||Boolean(legacyBadge)};
+        const qualified=exactBadge||Boolean(legacyBadge);
+        const monthlySettled=(realValue(monthly)&&/\d/.test(monthly))||terminalEmptyValue(monthly);
+        const fulfillmentSettled=supportedFulfillment||terminalEmptyValue(fulfillment);
+        const nonQualifiedNoDataReady=!qualified&&!loading&&monthlySettled&&fulfillmentSettled&&(terminalEmptyValue(monthly)||terminalEmptyValue(fulfillment));
+        const panelReady=strictPanelReady||nonQualifiedNoDataReady;
+        return {card,raw,panelReady,qualified};
       }return null;
     };
     const anchors = [...list.querySelectorAll('a[href*="/product/"]')];
@@ -344,19 +385,8 @@
       decide(sku,'erp_pending');
       const scoped=findCard(anchor,sku);if(!scoped){if(!observed.has(sku))pending.add(sku);continue;}
       const {card,raw,panelReady,qualified}=scoped;
-      const parsed = globalScope.OzonStoreScannerCore?.parseCardText(raw);
+      const parsed = parseCardWithCache(card, raw, qualified);
       if (!parsed || !/\/product\//.test(link)) {if(!observed.has(sku))pending.add(sku);continue;}
-      // Category tiles often render the ERP fields without a colon. Keep this
-      // fallback local to the already isolated panel and each labeled line.
-      const lineValue=(label)=>raw.match(new RegExp(`(?:^|\\n)[ \\t]*${label}[ \\t]*[:：]?[ \\t]*([^\\n]+)`, 'i'))?.[1]?.trim()||'';
-      const commissionLine=raw.match(/(?:^|\n)[ \t]*rFBS佣金[ \t]*[:：]?[ \t]*([^\n]+)/i)?.[1]||'';
-      const commissions=[...commissionLine.matchAll(/(\d+(?:[.,]\d+)?)\s*%/g)].map(m=>`${m[1]}%`).slice(0,3);
-      parsed.qualified=qualified;
-      parsed.monthlySales ||= lineValue('月销量');
-      parsed.fulfillment ||= lineValue('发货模式');
-      parsed.dimensions ||= lineValue('长\\s*宽\\s*高');
-      parsed.weight ||= lineValue('重\\s*量');
-      if(!parsed.commissions?.length)parsed.commissions=commissions;
       const linkSku = new URL(link, globalScope.location?.href).pathname.match(/^\/product\/(?:[^/]+-)?(\d+)\/?$/)?.[1];
       if(linkSku!==sku||(parsed.sku&&linkSku!==String(parsed.sku)))continue;
       seenCardSkus.add(sku);
@@ -410,7 +440,7 @@
     return href || '';
   }
   function createReader(doc, core) { return { read: (url, options, list=pickList(doc), skipSkus=null) => readCards(list, core, url, options, skipSkus), next: (url) => pagination(doc, core, url), pickList: () => pickList(doc) }; }
-  globalScope.OzonCategoryScanner = Object.freeze({ createReader, readCards, pickList, confirmPagePrice, confirmRubPrice, detectCurrencyMismatch, detectNonRubCurrency, pruneScrolledCards, MAX_SAMPLES, MAX_SCROLLS, PROACTIVE_NEXT_PAGE_SCROLLS, PROACTIVE_NEXT_PAGE_SKUS, FORCE_NEXT_PAGE_SCROLLS, REVISIT_MAX_SCROLLS, FORCE_NEXT_PAGE_SKUS, SYNTHETIC_NEXT_PAGE_SKUS, SYNTHETIC_MIN_NORMAL_SCROLLS, FAST_SKIP_SETTLE_MS, FAST_SKIP_SCROLL_RATIO, NORMAL_SCROLL_RATIO, VIEWPORT_POLL_MS, VIEWPORT_ERP_MAX_WAIT_MS, WHOLE_VIEWPORT_ERP_PAUSE_MS, BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS, STALE_NO_NEW_SKU_MS });
+  globalScope.OzonCategoryScanner = Object.freeze({ createReader, readCards, pickList, confirmPagePrice, confirmRubPrice, detectCurrencyMismatch, detectNonRubCurrency, pruneScrolledCards, MAX_SAMPLES, MAX_SCROLLS, PROACTIVE_NEXT_PAGE_SCROLLS, PROACTIVE_NEXT_PAGE_SKUS, FORCE_NEXT_PAGE_SCROLLS, REVISIT_MAX_SCROLLS, FORCE_NEXT_PAGE_SKUS, SYNTHETIC_NEXT_PAGE_SKUS, SYNTHETIC_CATCHUP_PAGE_SKUS, SYNTHETIC_MIN_NORMAL_SCROLLS, FAST_SKIP_SETTLE_MS, FAST_SKIP_SCROLL_RATIO, NORMAL_SCROLL_RATIO, VIEWPORT_POLL_MS, VIEWPORT_ERP_MAX_WAIT_MS, WHOLE_VIEWPORT_ERP_PAUSE_MS, BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS, STALE_NO_NEW_SKU_MS });
 
   const core = globalScope.OzonCategoryCore;
   if (!core || !globalScope.chrome?.runtime?.onMessage || !core.exactPageUrl(globalScope.location?.href || '') || globalScope.__ozonCategoryListenerInstalled) return;
@@ -806,7 +836,7 @@
       const softPaginate = !revisitPendingOnly && pending.size===0 && (scrolls>=PROACTIVE_NEXT_PAGE_SCROLLS || pageNewObserved>=PROACTIVE_NEXT_PAGE_SKUS);
       const highMemory = isMemoryHigh();
       const realFreshReady = tabFreshObservedSkus.size>=SYNTHETIC_NEXT_PAGE_SKUS && normalScrolls>=SYNTHETIC_MIN_NORMAL_SCROLLS;
-      const legacyCatchupReady = initialKnownSkus.size>=SYNTHETIC_NEXT_PAGE_SKUS && tabViewportObservedSkus.size>=SYNTHETIC_NEXT_PAGE_SKUS && scrolls>=SYNTHETIC_MIN_NORMAL_SCROLLS && (!isSyntheticPage || tabNewVsPreviousPageSkus.size>0);
+      const legacyCatchupReady = tabFreshObservedSkus.size===0 && initialKnownSkus.size>=SYNTHETIC_CATCHUP_PAGE_SKUS && tabViewportObservedSkus.size>=SYNTHETIC_CATCHUP_PAGE_SKUS && scrolls>=SYNTHETIC_MIN_NORMAL_SCROLLS && (!isSyntheticPage || tabNewVsPreviousPageSkus.size>0);
       const syntheticPaginate = !revisitPendingOnly && (realFreshReady || legacyCatchupReady || highMemory);
       const forcePaginate = !revisitPendingOnly && (scrolls>=FORCE_NEXT_PAGE_SCROLLS || pageNewObserved>=FORCE_NEXT_PAGE_SKUS || highMemory);
       if(softPaginate || forcePaginate || syntheticPaginate){

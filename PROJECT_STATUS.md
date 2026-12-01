@@ -1,9 +1,15 @@
 # Ozon 当前状态
 
-更新时间：2026-12-01（已完成工作台 V1.80 本地源码提交 `f34a751` 含内嵌扩展 `v0.6.98`，**工作台线上部署待由 Codex 发布**；独立分享版 `0.6.98` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
+更新时间：2026-12-01（已完成工作台 V1.81 本地源码提交 `4a85e3d` 含内嵌扩展 `v0.6.99`，**工作台 V1.80 + V1.81 线上部署待由 Codex 一并发布**；独立分享版 `0.6.99` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
 用途：新对话快速续接。详细过程按需查 [CHANGELOG](CHANGELOG.md) 和 [历史入口](docs/history/README.md)，不把历史待办当作当前任务。
 
 ## 当前版本与结论
+
+- V1.81 / 0.6.99（工作台本地已提交并构建 `4a85e3d`，**待 Codex 发布上线**；双版独立包已构建，**无新增 D1 数据库迁移**）：
+  - **无红标且“暂无数据”的毛子 ERP 卡片 0 秒即时放行**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L336-L370) 在 `findCard` 中对无红标（`!qualified`）且已不再加载（`!loading`）的终端完结卡片（`月销量` / `发货模式` 明确展示 `暂无数据`/`暂无`/`无`/`--` 且另一项亦已落定）判定 `panelReady = true`，立即按 `no_label` 记录并加入 `observedSkus`，不再死等 `8s` 或污染 `pendingSkus`；对含红标（`选品标签：符合要求`）卡片、`加载中` 或空白字段仍严格保留原门禁不变，绝不降低选品质量门槛。
+  - **合成翻页门槛提至 `180` + 收紧历史追赶条件**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L9-L10) 将 `SYNTHETIC_NEXT_PAGE_SKUS` 从 `72` 提升至 `180`（新增 `SYNTHETIC_CATCHUP_PAGE_SKUS = 72`），并收紧 `legacyCatchupReady` 仅在 `tabFreshObservedSkus.size === 0`（整页纯历史旧品追赶）时按 `72` 推进，一旦当页发现任意新品立即等待本页实查满 `180` 件新品后再切页，杜绝 `page=2/3` 因包含 65 个重叠品 + 8 个新品就提前切页。
+  - **借鉴店铺扫描引入 `WeakMap` + FNV-1a 文本签名缓存**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L39-L72) 为 `readCards` 新增 `cardParseCache` 与 `cardTextSignature`，降低 500ms 轮询下的重复正则解析开销；卡片文本变化时自动失效。
+  - 双版 SHA-256：`ozon-erp-collector-extension.zip` = `C742DD3F2A06D82D86727C9769D9D0966DD60581A53698BAF1590B15E4B0FF4B`；`ozon-standalone-extension.zip` = `30C6E7787BA83D159143F14E24C3D8140AE3B8396FC78BE5F57FC6BCE9A66FCC`（已验证独立分享版包含 `SYNTHETIC_NEXT_PAGE_SKUS = 180`、`nonQualifiedNoDataReady` 与 `cardParseCache` 且零工作台泄漏）；回滚备份 `_备份_20261201_v181_nodata_fastpass_and_180_page_step_before`。
 
 - V1.80 / 0.6.98（工作台本地已提交并构建 `f34a751`，**待 Codex 发布上线**；双版独立包已构建，**无新增 D1 数据库迁移**）：
   - **按整张卡片阅读区（`top < 0.78h && bottom > 40`）判等待 + 按 SKU 保留等待时间**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L241-L390) 通过 `findCardShell` 获取整张商品卡片边界，底部刚露头的下一排（`top >= 0.78h`）不再卡死等待毛子 ERP、同时继续通过 `viewportUnobservedSkus` 禁用 `fastSkip` 正常下滚；卡片顶部已滚出屏幕但下方毛子 ERP 面板仍在视口内（`bottom > 40`）的卡片继续留在追踪区；[viewportWaitSinceBySku](ozon-erp-collector-extension/category-scanner.js#L641) 按 SKU 保留已等待时间，轻滚一格仍留在阅读区内的商品不再清零重算，也不因轻滚触发连续快进，同屏已有就绪/已查商品时不再误报整屏 0 出卡。
@@ -96,7 +102,10 @@
 
 ## 当前待验收与已知边界
 
-- 待线上部署与双版实机验收（V1.80 / 0.6.98）：工作台 `V1.80` 本地提交 `f34a751` 待 Codex 部署上线；覆盖重载 **工作台版 `v0.6.98`** 与 **独立分享版 `0.6.98`** 后，重点在真实 Ozon 页面验收两个核心场景（并实际观察换页体感与稳定性）：
+- 待线上部署与双版实机验收（V1.81 / 0.6.99，含 V1.80）：工作台本地提交 `4a85e3d`（基于 V1.80 `f34a751`）待 Codex 一并部署上线；覆盖重载 **工作台版 `v0.6.99`** 与 **独立分享版 `0.6.99`** 后，重点在真实 Ozon 页面验收：
+  1. **无红标“暂无数据”卡片 0 秒放行**：经过类似 `SKU: 4756276546` 无红标且显示 `月销量/发货模式: 暂无数据` 卡片时不再触发 `7/8s` 倒计时停顿，直接平滑下滚，且左下角「待复查」不虚增；红标（`选品标签：符合要求`）缺数据卡片仍严格拦截待复查；
+  2. **180 件大步翻页 + `page=2` 不提前切页**：`china-category:8678` 等无限流页面进入 `page=2` 后不再因包含前页重叠品而仅扫几个新品就切 `page=3`，实查满 ~180 件新品后再切换下一页。
+- 待线上部署与双版实机验收（V1.80 / 0.6.98）：工作台 `V1.80` 本地提交 `f34a751` 待随 `V1.81` 一并部署上线；覆盖重载 **工作台版 `v0.6.99`** 与 **独立分享版 `0.6.99`** 后，继续一并验收：
   1. **延迟 ERP + 轻滚一格**：当毛子 ERP 延迟加载时轻滚一格，底部下一排刚露头不会死等 45s、卡片顶部滚出但 ERP 面板仍可见时继续追踪、且不会触发连续 `fastSkip` 或清空原 SKU 已等待时间；
   2. **新页慢加载 > 8 秒**：新建分页加载超过 `8` 秒时插件仍保留当前类目与待查 SKU、新页未出列表前旧页不提前关页产生连续白闪，且超过 `30` 秒无列表时保留进度并提示 `商品列表未加载，点继续重试`。
 - 待现场实测（V1.79 / 0.6.97）：工作台 `V1.79`（`972de72`）已上线并通过线上验收，在浏览器覆盖重载 `v0.6.97` / 独立分享版 `0.6.97` 后，建议在真实 Ozon 页面验收：

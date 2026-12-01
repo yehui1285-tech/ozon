@@ -1,5 +1,23 @@
 # CHANGELOG.md - Ozon 项目续接记录
 
+## 2026-12-01 - V1.81 / 0.6.99 无红标“暂无数据”卡片 0 秒放行、合成翻页门槛提至 180 并收紧历史追赶、引入 WeakMap 卡片解析缓存（双版 `0.6.99` 已构建，工作台 `V1.81` 本地提交待部署）
+
+- 变更背景与目标：
+  - 基于用户实测 `v0.6.98` 反馈（`page=2` 扫没几件就切页、频繁触发 8 秒等待、有些页面很快有些页面很慢）与对应诊断日志（`china-category:8678`）及真机截图（`page=4` `SKU: 4756276546` 无红标且 `月销量/发货模式/长宽高/重量: 暂无数据` 导致卡 8 秒），并对比复用 `store-scanner.js` 解析缓存模式，实施 V1.81 / 0.6.99 双线流畅度升级。
+- 关键改动（工作台 `V1.81` + 扩展 + 独立分享版 `0.6.99`）：
+  - `ozon-erp-collector-extension/category-scanner.js`：
+    - `findCard` 在保留红标（`qualified === true`）与加载中/空白字段严格门禁不变的前提下，新增 `nonQualifiedNoDataReady`：当卡片无红标（`!qualified`）、非加载态（`!loading`）且 `月销量` / `发货模式` 已进入明确 `暂无数据`/`暂无`/`无`/`--` 完结态时，立即判定 `panelReady = true` 并以 `no_label` 加入 `observedSkus`，0 秒放行且不污染 `pendingSkus`。
+    - 将 `SYNTHETIC_NEXT_PAGE_SKUS` 从 `72` 提高至 `180`（新增 `SYNTHETIC_CATCHUP_PAGE_SKUS = 72` 并同步导出），并收紧 `legacyCatchupReady` 仅在 `tabFreshObservedSkus.size === 0` 时生效，避免含重叠品 + 少量新品的 `page=2/3` 提前切页。
+    - 借鉴 `store-scanner.js` 新增 `cardParseCache`（`WeakMap`）与 `cardTextSignature`（FNV-1a），在 `readCards` 复用 `parseCardWithCache` 减少 500ms 轮询重复正则解析。
+  - 版本与测试：`0.6.98 → 0.6.99` / `V1.80 → V1.81`；`tools/test-category-scanner.mjs` 更新 `syn-p1` 为 `180` 并新增 `V1.81-1 ~ V1.81-4` 回归测试；工作台同步升级 `APP_VERSION = 'V1.81'`、导航下载链接、后端 ZIP 响应与内嵌 `lib/ozon/extension-zip.txt`。
+- 验证结果：
+  - `powershell -ExecutionPolicy Bypass -File tools\build-release.ps1`、`git checkout -- local-crop-tool.zip`、`node tools/test-1688-extension.mjs`、`node tools/test-pinduoduo-agent.mjs` 全部通过；独立分享版生成 `41` 个文件并验证含 `SYNTHETIC_NEXT_PAGE_SKUS = 180`、`nonQualifiedNoDataReady`、`cardParseCache` 且零工作台域/凭证泄漏。
+  - 工作台 `4a85e3d`：`sync-workbench-core.mjs --check`、`npm run check:ozon-shared`、`npx tsc --noEmit`、`node scripts/check-release-version.mjs f34a75113ef269ea7c7ec79f8978999e92b7709c`（`V1.80 → V1.81`）、`node --test tests/*.test.mjs`（`276` 通过 / `0` 失败）、`npm.cmd run build` 全部通过；无新增 D1 迁移。
+  - 双版扩展 ZIP SHA-256：
+    - `ozon-erp-collector-extension.zip`（与工作台 `lib/ozon/extension-zip.txt` 一致）：`C742DD3F2A06D82D86727C9769D9D0966DD60581A53698BAF1590B15E4B0FF4B`
+    - `ozon-standalone-extension.zip`：`30C6E7787BA83D159143F14E24C3D8140AE3B8396FC78BE5F57FC6BCE9A66FCC`
+  - 回滚备份：`_备份_20261201_v181_nodata_fastpass_and_180_page_step_before`（轮换移除最旧非保护备份 `_备份_20261130_v177_hud_buttons_erp_wait_and_recycle_guard_before`，常规 `_备份_*` 保持 5 个）。
+
 ## 2026-12-01 - V1.80 / 0.6.98 修复底部半露卡死锁与按 SKU 保留等待时间、删除新页 8 秒误判到底并实现先出列表后关旧页（双版 `0.6.98` 已构建，工作台 `V1.80` 本地提交待部署）
 
 - 变更背景与目标：

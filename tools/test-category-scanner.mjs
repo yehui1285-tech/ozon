@@ -634,7 +634,7 @@ mockPauseCb({ ok: false, error: '后台拒绝测试错误' });
 assert.equal(nodesByAttr.get('status').textContent, '后台拒绝测试错误', 'HUD error stays visible when background rejects');
 assert.equal(nodesByAttr.get('status').classList.contains('warn'), true);
 
-// V1.78-1 / V1.80: China-zone infinite scroll triggers clean synthetic pagination to &page=2 only after 72 fresh observed SKUs AND >= 8 normal scrolls.
+// V1.78-1 / V1.80 / V1.81: China-zone infinite scroll triggers clean synthetic pagination to &page=2 only after 180 fresh observed SKUs AND >= 8 normal scrolls.
 reported.length = 0;
 timers.clear();
 bg.scrollY = 0;
@@ -642,27 +642,28 @@ bg.document.hidden = false;
 bg.document.documentElement.scrollHeight = 100000;
 bg.scrollBy = (_x, y) => { bg.scrollY += y; };
 bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500';
-const syntheticCardsBatch1 = Array.from({ length: 74 }, (_, idx) => card(String(95000 + idx), `china-${idx}`, '无标签'));
-const syntheticList = makeEl({ widget: 'tileGridDesktop', children: syntheticCardsBatch1.slice(0, 10) });
+const syntheticCardsBatch1 = Array.from({ length: 184 }, (_, idx) => card(String(95000 + idx), `china-${idx}`, '无标签'));
+const syntheticList = makeEl({ widget: 'tileGridDesktop', children: syntheticCardsBatch1.slice(0, 24) });
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [syntheticList] : [];
 bg.chrome.runtime.sendMessage = (m, cb) => { reported.push(m); cb({ ok: true }); };
 backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'syn-p1', categoryUrl: bg.location.href }, {}, () => {});
 await new Promise(setImmediate);
-assert.equal(context.OzonCategoryScanner.SYNTHETIC_NEXT_PAGE_SKUS, 72);
+assert.equal(context.OzonCategoryScanner.SYNTHETIC_NEXT_PAGE_SKUS, 180);
+assert.equal(context.OzonCategoryScanner.SYNTHETIC_CATCHUP_PAGE_SKUS, 72);
 assert.equal(context.OzonCategoryScanner.SYNTHETIC_MIN_NORMAL_SCROLLS, 8);
 assert.equal(reported.some(m => m.type === 'categoryPageDone'), false, 'must NOT paginate immediately on first pass without >= 8 normal scrolls');
 for (let i = 1; i <= 9 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
-  const nextSlice = syntheticCardsBatch1.slice(i * 8, i * 8 + 10);
+  const nextSlice = syntheticCardsBatch1.slice(i * 20, i * 20 + 24);
   if (nextSlice.length) { syntheticList.children = nextSlice; nextSlice.forEach(c => { c.parentElement = syntheticList; }); }
   fakeNow += 1700;
   wake('syn-p1');
   await new Promise(setImmediate);
 }
 const synDone1 = reported.find(m => m.type === 'categoryPageDone');
-assert.equal(synDone1?.reason, 'next_page_available', 'synthesizes page=2 once real fresh observed >= 72 and normalScrolls >= 8');
+assert.equal(synDone1?.reason, 'next_page_available', 'synthesizes page=2 once real fresh observed >= 180 and normalScrolls >= 8');
 assert.equal(synDone1?.nextUrl, 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=2');
 assert.equal(synDone1?.syntheticPagination, true);
-assert.equal(synDone1?.pageDiscoveredSkus?.length, 74);
+assert.equal(synDone1?.pageDiscoveredSkus?.length, 120);
 
 // V1.78-2 / V1.80: Synthetic page=2 completes as visible_catalog_end ONLY after confirmed stable bottom AND consecutive repeated passes.
 reported.length = 0;
@@ -852,5 +853,100 @@ backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: '
 
 // V1.79-2: HUD hover contrast guard keeps white text on primary blue gradient button.
 assert.ok(categoryScanner.includes('button.chud-primary:hover:not(:disabled){color:#fff'), 'HUD primary button hover keeps readable white text');
+
+// V1.81-1: Non-red-label card whose Maozi ERP panel settled with "暂无数据" resolves immediately (0s no_label) without 8s stall or pending pollution.
+const noDataNonQualifiedCard = makeEl({
+  text: '160,10 ¥\n车灯\n毛子ERP\nrFBS佣金： - -\nSKU：4756276546\n月销量：暂无数据\n发货模式：暂无数据\n长宽高：暂无数据\n重量：暂无数据\n上架时间：2025-10-17(410天)\n跟卖列表：zhenggua...等14个卖家\n跟卖最低价：¥16.01',
+  children: [makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/item-4756276546/', text: 'car-lamp-4756276546' })],
+});
+const noDataRead = reader.read('https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=8678&page=4', {}, makeEl({ widget: 'tileGridDesktop', children: [noDataNonQualifiedCard] }));
+assert.equal(noDataRead.observedSkus.includes('4756276546'), true, 'non-qualified 暂无数据 ERP card resolves immediately into observedSkus');
+assert.equal(noDataRead.erpReadySkus.includes('4756276546'), true, 'non-qualified 暂无数据 ERP card counts as erpReady');
+assert.equal(noDataRead.skuDecisions['4756276546'], 'no_label', 'non-qualified 暂无数据 card records no_label');
+assert.equal(noDataRead.pendingSkus.includes('4756276546'), false, 'non-qualified 暂无数据 card must NOT pollute pendingSkus');
+assert.equal(noDataRead.viewportPendingSkus.length, 0, 'non-qualified 暂无数据 card must NOT wait in viewportPendingSkus');
+
+reported.length = 0;
+timers.clear();
+const noDataScrollSteps = [];
+bg.scrollY = 0;
+bg.innerHeight = 800;
+bg.document.hidden = false;
+bg.document.documentElement.scrollHeight = 100000;
+bg.scrollBy = (_x, y) => { noDataScrollSteps.push(y); bg.scrollY += y; };
+bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=8678&page=4';
+const noDataLiveList = makeEl({ widget: 'tileGridDesktop', children: [noDataNonQualifiedCard, card('4756276999', 'normal-ready', '无标签')] });
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [noDataLiveList] : [];
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'v181-nodata-fastpass', categoryUrl: bg.location.href }, {}, () => {});
+await new Promise(setImmediate);
+assert.equal(noDataScrollSteps.length, 1, 'non-qualified 暂无数据 card scrolls immediately in 0s without 500ms/8s wait');
+backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'v181-nodata-fastpass' }, {}, () => {});
+
+// V1.81-2: Red-label card with "暂无数据" and non-qualified card with blank monthly sales STILL stay pending (strict quality bar preserved).
+const qualifiedNoDataCard = makeEl({
+  text: '选品标签： 符合要求\n200,00 ¥\n毛子ERP\nrFBS佣金：12%\nSKU：4756276547\n月销量：暂无数据\n发货模式：暂无数据\n长宽高：暂无数据\n重量：暂无数据',
+  children: [
+    makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/item-4756276547/', text: 'red-nodata-card' }),
+    makeEl({ text: '毛子ERP\n选品标签： 符合要求', children: [makeEl({ text: '选品标签： 符合要求' })] }),
+  ],
+});
+const blankMonthlyCard = makeEl({
+  text: '160,00 ¥\n毛子ERP\nSKU：4756276548\n月销量：\n发货模式：',
+  children: [makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/item-4756276548/', text: 'blank-erp-card' })],
+});
+const strictRead = reader.read('https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=8678&page=4', {}, makeEl({ widget: 'tileGridDesktop', children: [qualifiedNoDataCard, blankMonthlyCard] }));
+assert.equal(strictRead.pendingSkus.includes('4756276547'), true, 'qualified red-label card with 暂无数据 still stays pending');
+assert.equal(strictRead.observedSkus.includes('4756276547'), false, 'qualified red-label card with 暂无数据 must NOT pass as observed/no_label');
+assert.equal(strictRead.pendingSkus.includes('4756276548'), true, 'blank unsettled ERP fields still stay pending');
+
+// V1.81-3: Page=2 with 65 overlapping known SKUs + 10 brand-new SKUs does NOT prematurely paginate at 72 via legacyCatchupReady.
+reported.length = 0;
+timers.clear();
+bg.scrollY = 0;
+bg.document.hidden = false;
+bg.document.documentElement.scrollHeight = 100000;
+bg.scrollBy = (_x, y) => { bg.scrollY += y; };
+bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=8678&page=2';
+const p1OverlapSkus = Array.from({ length: 65 }, (_, idx) => String(99100 + idx));
+const p2MixedCards = [
+  ...p1OverlapSkus.map((sku, idx) => card(sku, `overlap-${idx}`, '无标签')),
+  ...Array.from({ length: 10 }, (_, idx) => card(String(99200 + idx), `fresh-${idx}`, '无标签')),
+];
+const p2MixedList = makeEl({ widget: 'tileGridDesktop', children: p2MixedCards });
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [p2MixedList] : [];
+backgroundListener({
+  type: 'categoryScanStart',
+  batchId: 'hidden-b',
+  attemptId: 'v181-no-early-catchup',
+  categoryUrl: bg.location.href,
+  syntheticPage: true,
+  previousPageSkus: [...p1OverlapSkus, ...Array.from({ length: 115 }, (_, idx) => String(99300 + idx))],
+  observedSkus: [...p1OverlapSkus, ...Array.from({ length: 115 }, (_, idx) => String(99300 + idx))],
+}, {}, () => {});
+await new Promise(setImmediate);
+for (let i = 0; i < 10 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
+  fakeNow += 1700;
+  wake('v181-no-early-catchup');
+  await new Promise(setImmediate);
+}
+assert.equal(reported.some(m => m.type === 'categoryPageDone'), false, 'page=2 with 10 fresh new SKUs + 65 overlaps must NOT cut early at 72 via legacyCatchupReady');
+backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'v181-no-early-catchup' }, {}, () => {});
+
+// V1.81-4: WeakMap card parse cache invalidates cleanly when card text mutates from loading to qualified.
+let mutableReady = false;
+const mutableLink = makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/item-998801/', text: 'mutable-card' });
+const mutableCard = makeEl({
+  text: '220,00 ¥\n毛子ERP\nSKU：998801\n月销量：加载中',
+  children: [mutableLink],
+});
+const mutableList = makeEl({ widget: 'tileGridDesktop', children: [mutableCard] });
+const firstCacheRead = reader.read('https://www.ozon.ru/category/demo-123/', {}, mutableList);
+assert.equal(firstCacheRead.pendingSkus.includes('998801'), true);
+mutableCard.innerText = '选品标签： 符合要求\n220,00 ¥\n毛子ERP\nrFBS佣金：15%\nSKU：998801\n月销量：50\n发货模式：FBS\n长宽高：10×10×10\n重量：300g';
+mutableCard.children = [mutableLink, makeEl({ text: '毛子ERP\n选品标签： 符合要求', children: [makeEl({ text: '选品标签： 符合要求' })] })];
+mutableCard.children.forEach(c => { c.parentElement = mutableCard; });
+mutableReady = true;
+const secondCacheRead = reader.read('https://www.ozon.ru/category/demo-123/', {}, mutableList);
+assert.equal(secondCacheRead.products.some(p => p.sku === '998801'), mutableReady, 'WeakMap parse cache invalidates on DOM text change and captures qualified product');
 
 console.log('category scanner real-core synthetic DOM tests passed');
