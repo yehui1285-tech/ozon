@@ -161,8 +161,8 @@ bg.chrome.runtime.sendMessage=(m,cb)=>{reported.push(m);cb({ok:true,stop:m.type=
 backgroundListener({type:'categoryScanStart',batchId:'hidden-b',attemptId:'price-confirmed',categoryUrl:bg.location.href,options:range},{},()=>{});
 await new Promise(setImmediate);assert.equal(reported[0].type,'categorySample');assert.equal(reported[0].pagePriceConfirmed,true);
 
-// V1.60: skipSkus skips already-observed cards, delta reporting avoids duplicate payloads,
-// and long pages proactively paginate once scrolls reach PROACTIVE_NEXT_PAGE_SCROLLS.
+// Delta-only reporting is preserved, but a visible next-page link must not
+// interrupt a long page before the actual bottom is reached.
 context.document.querySelectorAll = (selector) => selector.includes('tileGridDesktop') ? [mainList] : [];
 const skippedResult = reader.read(context.location.href, {}, undefined, new Set(['10001', '10002']), new Set(['10001']));
 assert.equal(skippedResult.available, true, 'skipped page still marks catalog available');
@@ -186,6 +186,9 @@ const firstSample = reported.find(m => m.type === 'categorySample');
 assert.equal(firstSample.compactAck, true, 'scanner requests compact ack to avoid megabyte batch clones');
 assert.deepEqual(Array.from(firstSample.observedSkus).sort(), ['30001', '30002']);
 assert.equal(firstSample.skuDecisions['30001'], 'eligible');
+assert.equal(firstSample.currentPageMetrics?.trigger,'scanning');
+assert.equal(firstSample.currentPageMetrics?.newChecked,2);
+assert.equal(firstSample.currentPageMetrics?.heapUsedMb,null);
 fakeNow += 2000;
 wake('delta-a');
 await new Promise(setImmediate);
@@ -194,14 +197,20 @@ assert.equal(samplesAfterTick2.length, 2);
 assert.deepEqual(Array.from(samplesAfterTick2[1].observedSkus), [], 'second tick must send delta-only observedSkus');
 assert.deepEqual(Array.from(samplesAfterTick2[1].discoverSkus), [], 'second tick must send delta-only discoverSkus');
 assert.deepEqual({ ...samplesAfterTick2[1].skuDecisions }, {}, 'second tick must send delta-only skuDecisions');
-for (let i = 0; i < context.OzonCategoryScanner.PROACTIVE_NEXT_PAGE_SCROLLS + 5 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
+for (let i = 0; i < 75 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
   fakeNow += 2000;
   wake('delta-a');
   await new Promise(setImmediate);
 }
+assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'visible next link does not interrupt an unfinished page after >65 scrolls');
+bg.document.documentElement.scrollHeight=bg.scrollY+bg.innerHeight;
+for(let i=0;i<5&&!reported.some(m=>m.type==='categoryPageDone');i++){fakeNow+=2000;wake('delta-a');await new Promise(setImmediate);}
 const proactiveDone = reported.find(m => m.type === 'categoryPageDone');
-assert.equal(proactiveDone?.reason, 'next_page_available', 'proactive pagination triggers before exhausting 400 scrolls');
+assert.equal(proactiveDone?.reason, 'next_page_available', 'confirmed bottom advances through the native next-page link');
 assert.equal(proactiveDone?.nextUrl, nextPage2.href);
+assert.equal(proactiveDone?.pageMetrics?.trigger,'native_next');
+assert.equal(proactiveDone?.pageMetrics?.newSkus,2);
+assert.equal(proactiveDone?.pageMetrics?.repeatSkus,0);
 
 // V1.62: Sidebar price filter with blank radio presets confirms via main RUB cards
 // (ignoring competitor lines inside 毛子ERP), and RUB cards scan into products cleanly.
@@ -282,7 +291,7 @@ assert.equal(cOffObs.style.contentVisibility, 'hidden');
 assert.equal(offPendingImg.src, 'https://cdn.example/pending.jpg');
 assert.equal(onViewImg.src, 'https://cdn.example/view.jpg');
 
-// Force proactive pagination at FORCE_NEXT_PAGE_SCROLLS even when pending.size > 0!
+// Scroll count alone must not force a page switch with unresolved ERP.
 const readyFillerEl = card('66000', 'ready-filler', '无标签');
 const pendingCardEl = makeEl({
   text: '100,00 ¥\n毛子ERP\nSKU：66001\n月销量：加载中',
@@ -297,14 +306,13 @@ bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [forceList] 
 bg.chrome.runtime.sendMessage = (m, cb) => { reported.push(m); cb({ ok: true }); };
 backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'force-1', categoryUrl: bg.location.href }, {}, () => {});
 await new Promise(setImmediate);
-for (let i = 0; i < context.OzonCategoryScanner.FORCE_NEXT_PAGE_SCROLLS + 15 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
+for (let i = 0; i < 80 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
   fakeNow += 2000;
   wake('force-1');
   await new Promise(setImmediate);
 }
-const forcedDone = reported.find(m => m.type === 'categoryPageDone');
-assert.equal(forcedDone?.reason, 'next_page_available', 'force pagination still opens next page when pending.size > 0');
-assert.equal(forcedDone?.nextUrl, nextPage2.href);
+assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'unresolved ERP remains on this page despite >65 scrolls');
+backgroundListener({type:'categoryScanStop',batchId:'hidden-b',attemptId:'force-1'},{},()=>{});
 
 // V1.69: Chinese pagination ('下一页'), exact numeric page link ('2'), no blind Page-1 memory_recycle on scroll count, and fastSkip.
 const cnNext = makeEl({ tag: 'A', href: 'https://www.ozon.ru/category/demo-123/?page=2', text: '下一页' });
@@ -634,7 +642,7 @@ mockPauseCb({ ok: false, error: '后台拒绝测试错误' });
 assert.equal(nodesByAttr.get('status').textContent, '后台拒绝测试错误', 'HUD error stays visible when background rejects');
 assert.equal(nodesByAttr.get('status').classList.contains('warn'), true);
 
-// V1.78-1 / V1.80 / V1.81: China-zone infinite scroll triggers clean synthetic pagination to &page=2 only after 180 fresh observed SKUs AND >= 8 normal scrolls.
+// Infinite scroll may inspect hundreds of distinct products without a page switch.
 reported.length = 0;
 timers.clear();
 bg.scrollY = 0;
@@ -642,30 +650,38 @@ bg.document.hidden = false;
 bg.document.documentElement.scrollHeight = 100000;
 bg.scrollBy = (_x, y) => { bg.scrollY += y; };
 bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500';
-const syntheticCardsBatch1 = Array.from({ length: 184 }, (_, idx) => card(String(95000 + idx), `china-${idx}`, '无标签'));
+const syntheticCardsBatch1 = Array.from({ length: 504 }, (_, idx) => card(String(95000 + idx), `china-${idx}`, '无标签'));
 const syntheticList = makeEl({ widget: 'tileGridDesktop', children: syntheticCardsBatch1.slice(0, 24) });
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [syntheticList] : [];
 bg.chrome.runtime.sendMessage = (m, cb) => { reported.push(m); cb({ ok: true }); };
 backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'syn-p1', categoryUrl: bg.location.href }, {}, () => {});
 await new Promise(setImmediate);
-assert.equal(context.OzonCategoryScanner.SYNTHETIC_NEXT_PAGE_SKUS, 180);
-assert.equal(context.OzonCategoryScanner.SYNTHETIC_CATCHUP_PAGE_SKUS, 72);
-assert.equal(context.OzonCategoryScanner.SYNTHETIC_MIN_NORMAL_SCROLLS, 8);
-assert.equal(reported.some(m => m.type === 'categoryPageDone'), false, 'must NOT paginate immediately on first pass without >= 8 normal scrolls');
-for (let i = 1; i <= 9 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
+assert.equal(reported.some(m => m.type === 'categoryPageDone'), false, 'must NOT paginate immediately on first pass');
+for (let i = 1; i <= 25 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
   const nextSlice = syntheticCardsBatch1.slice(i * 20, i * 20 + 24);
   if (nextSlice.length) { syntheticList.children = nextSlice; nextSlice.forEach(c => { c.parentElement = syntheticList; }); }
   fakeNow += 1700;
   wake('syn-p1');
   await new Promise(setImmediate);
 }
+assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'500 discovered and checked SKUs do not trigger a synthetic switch mid-page');
+bg.document.documentElement.scrollHeight=bg.scrollY+bg.innerHeight;
+for(let i=0;i<5;i++){fakeNow+=4000;wake('syn-p1');await new Promise(setImmediate);}
+assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'slow infinite-scroll response gets the full bottom wait');
+const lateBottomCard=card('95504','late-bottom','无标签');lateBottomCard.parentElement=syntheticList;syntheticList.children.push(lateBottomCard);
+fakeNow+=4000;wake('syn-p1');await new Promise(setImmediate);
+for(let i=0;i<5;i++){fakeNow+=4000;wake('syn-p1');await new Promise(setImmediate);}
+assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'new SKU at unchanged document height resets the bottom wait');
+for(let i=0;i<12&&!reported.some(m=>m.type==='categoryPageDone');i++){fakeNow+=4000;wake('syn-p1');await new Promise(setImmediate);}
 const synDone1 = reported.find(m => m.type === 'categoryPageDone');
-assert.equal(synDone1?.reason, 'next_page_available', 'synthesizes page=2 once real fresh observed >= 180 and normalScrolls >= 8');
+assert.equal(synDone1?.reason, 'next_page_available', 'only a sustained no-growth bottom permits a synthetic next-page probe');
 assert.equal(synDone1?.nextUrl, 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=2');
 assert.equal(synDone1?.syntheticPagination, true);
-assert.equal(synDone1?.pageDiscoveredSkus?.length, 120);
+assert.equal(synDone1?.pageMetrics?.trigger,'stable_bottom_next');
+assert.equal(synDone1?.pageMetrics?.newSkus,505);
+assert.equal(synDone1?.pageMetrics?.newChecked,505);
 
-// V1.78-2 / V1.80: Synthetic page=2 completes as visible_catalog_end ONLY after confirmed stable bottom AND consecutive repeated passes.
+// A repeated synthetic page is not reliable evidence that the category ended.
 reported.length = 0;
 timers.clear();
 bg.scrollY = 0;
@@ -677,19 +693,21 @@ backgroundListener({
   attemptId: 'syn-p2-dup',
   categoryUrl: bg.location.href,
   syntheticPage: true,
-  previousPageSkus: syntheticCardsBatch1.map((_, idx) => String(95000 + idx)),
-  observedSkus: syntheticCardsBatch1.map((_, idx) => String(95000 + idx)),
+  previousPageSkus: [...syntheticCardsBatch1.map((_, idx) => String(95000 + idx)),'95504'],
+  observedSkus: [...syntheticCardsBatch1.map((_, idx) => String(95000 + idx)),'95504'],
 }, {}, () => {});
 await new Promise(setImmediate);
 assert.equal(reported.some(m => m.type === 'categoryPageDone'), false, 'must NOT terminate on first sample before confirmed stable bottom');
-for (let i = 0; i < 8 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
-  fakeNow += 1700;
+for (let i = 0; i < 15 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
+  fakeNow += 4000;
   wake('syn-p2-dup');
   await new Promise(setImmediate);
 }
 const synDoneDup = reported.find(m => m.type === 'categoryPageDone');
-assert.equal(synDoneDup?.complete, true, 'confirmed stable bottom with repeated SKUs terminates category cleanly');
-assert.equal(synDoneDup?.reason, 'visible_catalog_end');
+assert.equal(synDoneDup?.complete, false, 'repeated bottom pauses rather than declaring completion');
+assert.equal(synDoneDup?.reason, 'catalog_boundary_unconfirmed');
+assert.equal(synDoneDup?.pageMetrics?.trigger,'repeat_boundary');
+assert.ok(synDoneDup?.pageMetrics?.repeatSkus>0);
 bg.document.documentElement.scrollHeight = 100000;
 
 // V1.78-3: Synthetic page=5 redirected back to page=1 terminates category as visible_catalog_end rather than wrong_category_page.
@@ -753,7 +771,7 @@ const synTimeoutDone = reported.find(m => m.type === 'categoryPageDone');
 assert.equal(synTimeoutDone?.complete, false, 'empty list past 30 polls must pause instead of marking catalog complete');
 assert.equal(synTimeoutDone?.reason, 'catalog_list_unavailable');
 
-// V1.79-1 / V1.80: Resumed batch with historical observedSkus still advances page=2 -> page=3 across 8 scrolls when page=2 differs from previousPageSkus.
+// Resumed batch with historical SKUs must not advance by count alone.
 reported.length = 0;
 timers.clear();
 bg.scrollY = 0;
@@ -778,9 +796,36 @@ for (let i = 0; i < 10 && !reported.some(m => m.type === 'categoryPageDone'); i+
   wake('syn-resume-p2');
   await new Promise(setImmediate);
 }
-const synResumeDone = reported.find(m => m.type === 'categoryPageDone');
-assert.equal(synResumeDone?.reason, 'next_page_available', 'must advance to page=3 when page=2 differs from page=1 even if all page=2 SKUs were in legacy observedSkus');
-assert.equal(synResumeDone?.nextUrl, 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=3');
+assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'72 historical SKU overlap does not trigger immediate page switch');
+backgroundListener({type:'categoryScanStop',batchId:'hidden-b',attemptId:'syn-resume-p2'},{},()=>{});
+
+// A transient heap spike must not switch pages; sustained pressure recycles
+// the original URL rather than guessing a different page number.
+reported.length=0;timers.clear();bg.scrollY=0;bg.document.hidden=false;
+bg.document.documentElement.scrollHeight=100000;
+bg.location.href='https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=2';
+bg.document.querySelectorAll=s=>s.includes('tileGridDesktop')?[resumePage2List]:[];
+const byteMb=1048576;
+bg.performance={memory:{usedJSHeapSize:1900*byteMb,jsHeapSizeLimit:2048*byteMb}};
+backgroundListener({type:'categoryScanStart',batchId:'hidden-b',attemptId:'memory-pressure',categoryUrl:bg.location.href,observedSkus:resumePage2Skus},{},()=>{});
+await new Promise(setImmediate);
+assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'first high-heap sample does not recycle');
+bg.performance.memory.usedJSHeapSize=500*byteMb;
+fakeNow+=6000;wake('memory-pressure');await new Promise(setImmediate);
+assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'heap recovery cancels the pending pressure decision');
+bg.performance.memory.usedJSHeapSize=1900*byteMb;
+fakeNow+=2000;wake('memory-pressure');await new Promise(setImmediate);
+assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'new high-heap interval starts from zero');
+fakeNow+=6000;wake('memory-pressure');await new Promise(setImmediate);
+const pressureDone=reported.find(m=>m.type==='categoryPageDone');
+assert.equal(pressureDone?.reason,'memory_recycle');
+assert.equal(pressureDone?.nextUrl,undefined,'recycle checkpoints the same page');
+assert.equal(pressureDone?.pageMetrics?.trigger,'memory_pressure');
+assert.equal(pressureDone?.pageMetrics?.heapUsedMb,1900);
+assert.equal(pressureDone?.pageMetrics?.heapLimitMb,2048);
+assert.equal(pressureDone?.pageMetrics?.repeatSkus,72);
+assert.equal(pressureDone?.pageMetrics?.newSkus,0);
+delete bg.performance;
 
 // V1.80-2 (Codex Scenario 1): Whole-card reading zone (top < 0.78h & bottom > 40) excludes bottom-peeking cards without enabling fastSkip,
 // retains top-clipped cards with visible ERP panel, preserves per-SKU wait time across gentle scroll, and ignores off-screen preloaded DOM nodes for pagination.

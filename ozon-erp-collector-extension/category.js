@@ -479,6 +479,24 @@ function render(batch, archive = history, tasks = savedTasks, nextCloudSync = cl
     }
     if (times.length) diagnosticLines.push(times.join(' · '));
     if (batch.recentWaitReason) diagnosticLines.push(`最近等待：${waitReasons[batch.recentWaitReason] || '查看诊断记录'}`);
+    const pageMetrics = Array.isArray(batch.pageMetrics) ? batch.pageMetrics.slice(-6) : [];
+    if (batch.currentPageMetrics) {
+      const p = batch.currentPageMetrics;
+      let pageNumber = '页码未知';
+      try { pageNumber = `第 ${Number(new URL(p.pageUrl).searchParams.get('page') || 1) || 1} 页`; } catch {}
+      diagnosticLines.push(`最近扫描快照（${pageNumber} · ${formatTimestamp(p.at) || '时间未知'}）：新 ${p.newSkus ?? '—'} / 已知 ${p.repeatSkus ?? '—'} · 已检查 ${p.newChecked ?? '—'} · 待查 ${p.pendingSkus ?? '—'} · JS 堆 ${p.heapUsedMb == null ? '未知' : `${p.heapUsedMb} / ${p.heapLimitMb ?? '—'} MB`}`);
+    }
+    if (pageMetrics.length) {
+      const triggerLabels = { native_next: '确认页底后跟随下一页', stable_bottom_next: '页底持续无新增后探查下一页', memory_pressure: '内存保护回收', repeat_boundary: '重复商品边界', catalog_end: '目录结束', unconfirmed_boundary: '边界未确认' };
+      const newTotal = pageMetrics.reduce((n, p) => n + (Number(p.newSkus) || 0), 0);
+      const repeatTotal = pageMetrics.reduce((n, p) => n + (Number(p.repeatSkus) || 0), 0);
+      diagnosticLines.push(`翻页/回收：最近 ${pageMetrics.length} 条 · 新 SKU ${newTotal} · 已知 SKU ${repeatTotal}`);
+      for (const p of pageMetrics) {
+        let pageNumber = '页码未知';
+        try { pageNumber = `第 ${Number(new URL(p.pageUrl).searchParams.get('page') || 1) || 1} 页`; } catch {}
+        diagnosticLines.push(`${pageNumber} · ${formatTimestamp(p.at) || '时间未知'} · ${triggerLabels[p.trigger] || '未知原因'} · 新 ${p.newSkus ?? '—'} / 已知 ${p.repeatSkus ?? '—'} · 检查 ${p.newChecked ?? '—'} · 待查 ${p.pendingSkus ?? '—'} · 滚动 ${p.scrolls ?? '—'} · JS 堆 ${p.heapUsedMb == null ? '未知' : `${p.heapUsedMb} / ${p.heapLimitMb ?? '—'} MB`}`);
+      }
+    }
     if (noNewSkuMinutes >= 2) diagnosticLines.push(`新增提示：采集页仍有响应，已 ${noNewSkuMinutes} 分钟未发现新商品`);
   }
   if ($('diagBox')) $('diagBox').hidden = !batch;

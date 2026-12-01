@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.7.0',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.7.1',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -966,7 +966,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.7.0');
+assert.equal(hudSample.hud.version, '0.7.1');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);
@@ -1253,4 +1253,36 @@ assert.equal(created.some(t => t.id === oldTabBeforeListFail.id), false, 'retiri
 assert.equal(created.find(t => t.id === pausedListMissing.batch.tabId).active, true, 'prompt tab is activated for user');
 
 windowFocused = false;
+// Page level pagination and recycling diagnostics are validated, task-bound, bounded, and exported.
+await runner.handle({ type: 'categoryStop' });
+batch = (await runner.handle({ type: 'categoryStart', urls: [synUrl1], targetCount: 10, confirmArchiveOverflow: true })).batch;
+const metricsPage = batch.stores[0].pageUrl;
+const metricsPayload = { trigger: 'stable_bottom_next', newSkus: 12, repeatSkus: 3, discoveredSkus: 15, newChecked: 9, pendingSkus: 2, scrolls: 5, heapUsedMb: 420, heapLimitMb: 1024, elapsedMs: 8000, injected: 'ignored' };
+await runner.handle({ type: 'categoryPageDone', batchId: batch.id, attemptId: batch.attemptId, categoryUrl: metricsPage, reason: 'next_page_available', nextUrl: `${synUrl1}&page=2`, complete: false, pageMetrics: metricsPayload }, { tab: { id: batch.tabId, url: metricsPage } });
+let pageDiag = (await runner.handle({ type: 'categoryDiagnostic', batchId: batch.id })).diagnostic;
+assert.equal(pageDiag.pageMetrics.length, 1);
+assert.equal(pageDiag.pageMetrics[0].pageUrl, metricsPage);
+assert.equal(pageDiag.pageMetrics[0].trigger, 'stable_bottom_next');
+assert.equal(pageDiag.pageMetrics[0].newSkus, 12);
+assert.equal(Object.hasOwn(pageDiag.pageMetrics[0], 'injected'), false, 'extra page metric fields are discarded');
+batch = (await runner.handle({ type: 'categoryGet' })).batch;
+await runner.handle({ type: 'categoryPageDone', batchId: batch.id, attemptId: batch.attemptId, categoryUrl: batch.stores[0].pageUrl, complete: false, reason: 'catalog_boundary_unconfirmed', pageMetrics: { ...metricsPayload, trigger: 'unconfirmed_boundary', heapUsedMb: null, heapLimitMb: null } }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
+batch = (await runner.handle({ type: 'categoryGet' })).batch;
+assert.equal(batch.status, 'paused');
+assert.match(batch.message, /重复商品边界未确认/);
+assert.match(batch.stores[0].note, /可继续/);
+pageDiag = (await runner.handle({ type: 'categoryDiagnostic', batchId: batch.id })).diagnostic;
+assert.equal(pageDiag.pageMetrics.length, 2);
+assert.equal(pageDiag.pageMetrics[1].heapUsedMb, null);
+assert.equal(pageDiag.pageMetrics[1].pageUrl, batch.stores[0].pageUrl);
+await runner.handle({ type: 'categoryResume' });
+assert.equal((await runner.handle({ type: 'categoryGet' })).batch.status, 'running', 'unconfirmed boundary can resume from same page');
+batch = (await runner.handle({ type: 'categoryGet' })).batch;
+await chrome.storage.local.set({ ozonCategoryBatchV1: { ...batch, pageMetrics: Array.from({ length: 130 }, (_, i) => ({ at: String(i), taskKey: 'k', pageUrl: metricsPage, trigger: 'native_next' })) } });
+assert.equal((await runner.handle({ type: 'categoryDiagnostic', batchId: batch.id })).diagnostic.pageMetrics.length, 100, 'page metric history is bounded');
+batch = (await runner.handle({ type: 'categoryGet' })).batch;
+await runner.handle({ type: 'categorySample', batchId: batch.id, attemptId: batch.attemptId, categoryUrl: batch.stores[0].pageUrl, observedSkus: [], currentPageMetrics: { ...metricsPayload, trigger: 'scanning', heapUsedMb: null, heapLimitMb: null } }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
+pageDiag = (await runner.handle({ type: 'categoryDiagnostic', batchId: batch.id })).diagnostic;
+assert.equal(pageDiag.currentPageMetrics.trigger, 'scanning', 'latest in-page snapshot is exported independently');
+assert.equal(pageDiag.currentPageMetrics.heapUsedMb, null);
 console.log("category background runner tests passed");
