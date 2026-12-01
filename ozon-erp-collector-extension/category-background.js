@@ -48,6 +48,77 @@
     if(known>classified)counts.unknown=known-classified;
     return counts;
   }
+  function normalizeIncompleteCandidate(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const sku = String(raw.sku || '').trim();
+    if (!/^\d{1,24}$/.test(sku)) return null;
+    const link = scope.OzonStoreScannerCore?.canonicalProductLink?.(raw.link) || (typeof raw.link === 'string' && raw.link.startsWith('https://www.ozon.ru/product/') ? raw.link.slice(0, 500) : `https://www.ozon.ru/product/${sku}/`);
+    const missing = Array.isArray(raw.missingFields) ? [...new Set(raw.missingFields.map(x => String(x || '').trim()).filter(Boolean))].slice(0, 10) : [];
+    return {
+      sku,
+      name: String(raw.name || '').trim().slice(0, 220),
+      link,
+      imageUrl: scope.OzonStoreScannerCore?.normalizeImageUrl?.(raw.imageUrl) || '',
+      price: String(raw.price || '').trim().slice(0, 60),
+      monthlySales: String(raw.monthlySales || '').trim().slice(0, 40),
+      fulfillment: String(raw.fulfillment || '').trim().slice(0, 40),
+      dimensions: String(raw.dimensions || '').trim().slice(0, 80),
+      weight: String(raw.weight || '').trim().slice(0, 40),
+      category: String(raw.category || '').trim().slice(0, 120),
+      missingFields: missing,
+      updatedAt: now(),
+    };
+  }
+  function syncIncompleteCandidates(task, incoming, resolvedSkus) {
+    const map = new Map();
+    for (const item of Array.isArray(task.incompleteCandidates) ? task.incompleteCandidates : []) {
+      if (item?.sku && /^\d{1,24}$/.test(String(item.sku))) map.set(String(item.sku), item);
+    }
+    for (const raw of Array.isArray(incoming) ? incoming : []) {
+      const normalized = normalizeIncompleteCandidate(raw);
+      if (normalized) map.set(normalized.sku, normalized);
+    }
+    const decisions = task.diagnosticDecisions || {};
+    for (const sku of [...map.keys()]) {
+      if (resolvedSkus?.has(sku) || ['accepted', 'pool_duplicate', 'history_duplicate', 'batch_duplicate', 'price_outside', 'transport_blocked'].includes(decisions[sku])) {
+        map.delete(sku);
+      }
+    }
+    task.incompleteCandidates = [...map.values()].slice(-500);
+    task.incompleteCandidateCount = task.incompleteCandidates.length;
+  }
+  function summarizeTaskFunnel(batch, task) {
+    const decisions = task?.diagnosticDecisions || {};
+    const acceptedMap = batch?.results?.[task?.sellerKey]?.products || {};
+    const redOutcomes = new Set(['accepted', 'eligible', 'pool_duplicate', 'history_duplicate', 'batch_duplicate', 'transport_blocked', 'price_outside', 'data_pending', 'invalid_candidate', 'target_limit']);
+    const redSkus = new Set();
+    for (const sku of task?.labelHitSkus || []) if (/^\d{1,24}$/.test(String(sku))) redSkus.add(String(sku));
+    for (const item of task?.incompleteCandidates || []) if (/^\d{1,24}$/.test(String(item?.sku))) redSkus.add(String(item.sku));
+    for (const sku of Object.keys(acceptedMap)) if (/^\d{1,24}$/.test(String(sku))) redSkus.add(String(sku));
+    for (const [sku, outcome] of Object.entries(decisions)) if (/^\d{1,24}$/.test(sku) && redOutcomes.has(outcome)) redSkus.add(sku);
+    let added = 0, duplicate = 0, transportBlocked = 0, priceOutside = 0, incompleteFields = 0;
+    for (const sku of redSkus) {
+      const outcome = decisions[sku];
+      if (acceptedMap[sku] || outcome === 'accepted') added++;
+      else if (['pool_duplicate', 'history_duplicate', 'batch_duplicate'].includes(outcome)) duplicate++;
+      else if (outcome === 'transport_blocked') transportBlocked++;
+      else if (outcome === 'price_outside') priceOutside++;
+      else incompleteFields++;
+    }
+    const discovered = Math.max(Number(task?.discoveredCount) || 0, (task?.discoveredSkus || []).length, redSkus.size);
+    const erpReady = Math.max(Number(task?.erpReadyCount) || 0, (task?.erpReadySkus || []).length);
+    const erpPending = Number(task?.unresolvedErpCount ?? task?.pendingCount ?? 0);
+    return { discovered, erpReady, erpPending, labelHit: added + duplicate + transportBlocked + priceOutside + incompleteFields, added, duplicate, transportBlocked, priceOutside, incompleteFields };
+  }
+  function summarizeBatchFunnel(batch) {
+    const stores = Array.isArray(batch?.stores) ? batch.stores : [];
+    const totals = { discovered: 0, erpReady: 0, erpPending: 0, labelHit: 0, added: 0, duplicate: 0, transportBlocked: 0, priceOutside: 0, incompleteFields: 0 };
+    for (const task of stores) {
+      const f = summarizeTaskFunnel(batch, task);
+      for (const k of Object.keys(totals)) totals[k] += f[k];
+    }
+    return totals;
+  }
   function diagnosticEvent(batch,type,detail='') { batch.diagnosticEvents ||= []; const stamp=now();if(['watchdog_frozen','tab_discarded'].includes(type)&&batch.diagnosticEvents.at(-1)?.type===type)return;batch.diagnosticEvents.push({at:stamp,type,detail:String(detail).slice(0,180)}); if(batch.diagnosticEvents.length>120)batch.diagnosticEvents=batch.diagnosticEvents.slice(-120); }
   function normalizedPageMetrics(value, task, actualPageUrl) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -1156,6 +1227,9 @@
           if((task.labelHitCount||0)>beforeHits)task.lastLabelHitAt=batch.lastLabelHitAt=now();
           if(qualifiedSeen.size>beforeQualified){task.lastAcceptedAt=now();batch.lastAcceptedAt=task.lastAcceptedAt;}
           task.diagnosticCounts=diagnosisCounts(task);
+          syncIncompleteCandidates(task, m.incompleteCandidates, new Set(Object.keys(output.products)));
+          task.funnel=summarizeTaskFunnel(batch, task);
+          batch.funnel=summarizeBatchFunnel(batch);
           batch.diagnosticBrowser=await browserSnapshot(batch,m.pageReportedHidden,m.pageFocused);
           task.observedSkus = [...new Set([...task.observedSkus, ...Object.keys(output.products)])];
           task.observedCount = task.observedSkus.length;
@@ -1330,11 +1404,12 @@
               const sku=String(rawSku);
               if(/^\d{1,24}$/.test(sku)&&!Object.hasOwn(diagnosticDecisions,sku))diagnosticDecisions[sku]='unknown';
             }
-            return {key:t.sellerKey,status:t.status,pagePriceStatus:t.pagePriceStatus||null,removedFromQueue:t.removedFromQueue===true,counts,examples,diagnosticDecisions,diagnosticDecisionsLimit:null,observedCount:t.observedCount||0,discoveredCount:t.discoveredCount??null,erpReadyCount:t.erpReadyCount??null,labelHitCount:t.labelHitCount??null,pendingCount:t.pendingCount||0,unresolvedErpCount:Number(t.unresolvedErpCount??t.pendingCount??0),unresolvedErpSkus:unresolvedList,pendingByPage:pendingByPageSummary,qualifiedCount:t.qualifiedCount||0,waitReason:waitLabels[t.waitReason]||null,lastDiscoveryAt:t.lastDiscoveryAt||null,lastErpReadyAt:t.lastErpReadyAt||null,lastLabelHitAt:t.lastLabelHitAt||null,lastAcceptedAt:t.lastAcceptedAt||null,unknownDiscoveredCount:counts.unknown||0};
+            return {key:t.sellerKey,status:t.status,pagePriceStatus:t.pagePriceStatus||null,removedFromQueue:t.removedFromQueue===true,counts,funnel:summarizeTaskFunnel(source,t),incompleteCandidateCount:(t.incompleteCandidates||[]).length,incompleteCandidates:(t.incompleteCandidates||[]).slice(0,200),examples,diagnosticDecisions,diagnosticDecisionsLimit:null,observedCount:t.observedCount||0,discoveredCount:t.discoveredCount??null,erpReadyCount:t.erpReadyCount??null,labelHitCount:t.labelHitCount??null,pendingCount:t.pendingCount||0,unresolvedErpCount:Number(t.unresolvedErpCount??t.pendingCount??0),unresolvedErpSkus:unresolvedList,pendingByPage:pendingByPageSummary,qualifiedCount:t.qualifiedCount||0,waitReason:waitLabels[t.waitReason]||null,lastDiscoveryAt:t.lastDiscoveryAt||null,lastErpReadyAt:t.lastErpReadyAt||null,lastLabelHitAt:t.lastLabelHitAt||null,lastAcceptedAt:t.lastAcceptedAt||null,unknownDiscoveredCount:counts.unknown||0};
           });
           const browser=source===batch&&source.status==='running'?await browserSnapshot(source):source.diagnosticBrowser||null;
           const totals={};for(const task of tasks)for(const [key,count] of Object.entries(task.counts))totals[key]=(totals[key]||0)+count;
-          return {ok:true,diagnostic:{schemaVersion:1,version:'1.50',extensionVersion:chrome.runtime?.getManifest?.().version||'0.6.69',generatedAt:now(),batchId:source.id,currentPageMetrics:source.currentPageMetrics?{at:source.currentPageMetrics.at||null,taskKey:String(source.currentPageMetrics.taskKey||''),pageUrl:String(source.currentPageMetrics.pageUrl||''),trigger:'scanning',newSkus:Number.isSafeInteger(source.currentPageMetrics.newSkus)?source.currentPageMetrics.newSkus:null,repeatSkus:Number.isSafeInteger(source.currentPageMetrics.repeatSkus)?source.currentPageMetrics.repeatSkus:null,discoveredSkus:Number.isSafeInteger(source.currentPageMetrics.discoveredSkus)?source.currentPageMetrics.discoveredSkus:null,newChecked:Number.isSafeInteger(source.currentPageMetrics.newChecked)?source.currentPageMetrics.newChecked:null,pendingSkus:Number.isSafeInteger(source.currentPageMetrics.pendingSkus)?source.currentPageMetrics.pendingSkus:null,scrolls:Number.isSafeInteger(source.currentPageMetrics.scrolls)?source.currentPageMetrics.scrolls:null,heapUsedMb:Number.isFinite(source.currentPageMetrics.heapUsedMb)?source.currentPageMetrics.heapUsedMb:null,heapLimitMb:Number.isFinite(source.currentPageMetrics.heapLimitMb)?source.currentPageMetrics.heapLimitMb:null,elapsedMs:Number.isSafeInteger(source.currentPageMetrics.elapsedMs)?source.currentPageMetrics.elapsedMs:null}:null,pageMetrics:(Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100).map(x=>({at:x.at||null,taskKey:String(x.taskKey||''),pageUrl:String(x.pageUrl||''),trigger:['native_next','stable_bottom_next','memory_pressure','repeat_boundary','catalog_end','unconfirmed_boundary','scanning'].includes(x.trigger)?x.trigger:'unknown',newSkus:Number.isSafeInteger(x.newSkus)?x.newSkus:null,repeatSkus:Number.isSafeInteger(x.repeatSkus)?x.repeatSkus:null,discoveredSkus:Number.isSafeInteger(x.discoveredSkus)?x.discoveredSkus:null,newChecked:Number.isSafeInteger(x.newChecked)?x.newChecked:null,pendingSkus:Number.isSafeInteger(x.pendingSkus)?x.pendingSkus:null,scrolls:Number.isSafeInteger(x.scrolls)?x.scrolls:null,heapUsedMb:Number.isFinite(x.heapUsedMb)?x.heapUsedMb:null,heapLimitMb:Number.isFinite(x.heapLimitMb)?x.heapLimitMb:null,elapsedMs:Number.isSafeInteger(x.elapsedMs)?x.elapsedMs:null})):[]),pageMetricSummary:(()=>{const p=Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100):[];return {pages:p.length,newSkus:p.reduce((n,x)=>n+(Number(x.newSkus)||0),0),repeatSkus:p.reduce((n,x)=>n+(Number(x.repeatSkus)||0),0),recycles:p.filter(x=>x.trigger==='memory_pressure').length}})(),status:source.status,currentIndex:source.currentIndex,noNewSkuMinutes:computeNoNewSkuMinutes(source,currentStore(source)),unresolvedErpCount:batchUnresolvedErpCount(source),options:{targetCount:source.options?.targetCount,minPrice:source.options?.minPrice,maxPrice:source.options?.maxPrice,...(source.options?.minPriceRub!=null||source.options?.maxPriceRub!=null?{minPriceRub:source.options?.minPriceRub??null,maxPriceRub:source.options?.maxPriceRub??null}:{}),...(pagePriceRangeOf(source.options)||{})},experimentEnabled:source.backgroundExperiment===true,activityStatus:source.activityStatus||null,pageMode:source.pageMode||null,recentWaitReason:source.recentWaitReason||null,counters:{storeCount:tasks.length,observedCount:tasks.reduce((n,t)=>n+t.observedCount,0),discoveredCount:tasks.reduce((n,t)=>n+(t.discoveredCount||0),0),erpReadyCount:tasks.reduce((n,t)=>n+(t.erpReadyCount||0),0),labelHitCount:tasks.reduce((n,t)=>n+(t.labelHitCount||0),0),acceptedCount:(source.qualifiedSkuIds||[]).length,unresolvedErpCount:batchUnresolvedErpCount(source),unknownLegacyCount:totals.unknown||0,decisions:totals},lastProgressAt:source.lastProgressAt||null,lastNewSkuAt:source.lastNewSkuAt||null,lastDiscoveryAt:source.lastDiscoveryAt||null,lastErpReadyAt:source.lastErpReadyAt||null,lastLabelHitAt:source.lastLabelHitAt||null,lastAcceptedAt:source.lastAcceptedAt||null,tasks,browser,events:(source.diagnosticEvents||[]).slice(-120)}};
+          const batchFunnel=summarizeBatchFunnel(source);
+          return {ok:true,diagnostic:{schemaVersion:1,version:'1.84',extensionVersion:chrome.runtime?.getManifest?.().version||'0.7.2',generatedAt:now(),batchId:source.id,funnel:batchFunnel,currentPageMetrics:source.currentPageMetrics?{at:source.currentPageMetrics.at||null,taskKey:String(source.currentPageMetrics.taskKey||''),pageUrl:String(source.currentPageMetrics.pageUrl||''),trigger:'scanning',newSkus:Number.isSafeInteger(source.currentPageMetrics.newSkus)?source.currentPageMetrics.newSkus:null,repeatSkus:Number.isSafeInteger(source.currentPageMetrics.repeatSkus)?source.currentPageMetrics.repeatSkus:null,discoveredSkus:Number.isSafeInteger(source.currentPageMetrics.discoveredSkus)?source.currentPageMetrics.discoveredSkus:null,newChecked:Number.isSafeInteger(source.currentPageMetrics.newChecked)?source.currentPageMetrics.newChecked:null,pendingSkus:Number.isSafeInteger(source.currentPageMetrics.pendingSkus)?source.currentPageMetrics.pendingSkus:null,scrolls:Number.isSafeInteger(source.currentPageMetrics.scrolls)?source.currentPageMetrics.scrolls:null,heapUsedMb:Number.isFinite(source.currentPageMetrics.heapUsedMb)?source.currentPageMetrics.heapUsedMb:null,heapLimitMb:Number.isFinite(source.currentPageMetrics.heapLimitMb)?source.currentPageMetrics.heapLimitMb:null,elapsedMs:Number.isSafeInteger(source.currentPageMetrics.elapsedMs)?source.currentPageMetrics.elapsedMs:null}:null,pageMetrics:(Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100).map(x=>({at:x.at||null,taskKey:String(x.taskKey||''),pageUrl:String(x.pageUrl||''),trigger:['native_next','stable_bottom_next','memory_pressure','repeat_boundary','catalog_end','unconfirmed_boundary','scanning'].includes(x.trigger)?x.trigger:'unknown',newSkus:Number.isSafeInteger(x.newSkus)?x.newSkus:null,repeatSkus:Number.isSafeInteger(x.repeatSkus)?x.repeatSkus:null,discoveredSkus:Number.isSafeInteger(x.discoveredSkus)?x.discoveredSkus:null,newChecked:Number.isSafeInteger(x.newChecked)?x.newChecked:null,pendingSkus:Number.isSafeInteger(x.pendingSkus)?x.pendingSkus:null,scrolls:Number.isSafeInteger(x.scrolls)?x.scrolls:null,heapUsedMb:Number.isFinite(x.heapUsedMb)?x.heapUsedMb:null,heapLimitMb:Number.isFinite(x.heapLimitMb)?x.heapLimitMb:null,elapsedMs:Number.isSafeInteger(x.elapsedMs)?x.elapsedMs:null})):[]),pageMetricSummary:(()=>{const p=Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100):[];return {pages:p.length,newSkus:p.reduce((n,x)=>n+(Number(x.newSkus)||0),0),repeatSkus:p.reduce((n,x)=>n+(Number(x.repeatSkus)||0),0),recycles:p.filter(x=>x.trigger==='memory_pressure').length}})(),status:source.status,currentIndex:source.currentIndex,noNewSkuMinutes:computeNoNewSkuMinutes(source,currentStore(source)),unresolvedErpCount:batchUnresolvedErpCount(source),options:{targetCount:source.options?.targetCount,minPrice:source.options?.minPrice,maxPrice:source.options?.maxPrice,...(source.options?.minPriceRub!=null||source.options?.maxPriceRub!=null?{minPriceRub:source.options?.minPriceRub??null,maxPriceRub:source.options?.maxPriceRub??null}:{}),...(pagePriceRangeOf(source.options)||{})},experimentEnabled:source.backgroundExperiment===true,activityStatus:source.activityStatus||null,pageMode:source.pageMode||null,recentWaitReason:source.recentWaitReason||null,counters:{storeCount:tasks.length,observedCount:tasks.reduce((n,t)=>n+t.observedCount,0),discoveredCount:tasks.reduce((n,t)=>n+(t.discoveredCount||0),0),erpReadyCount:tasks.reduce((n,t)=>n+(t.erpReadyCount||0),0),labelHitCount:tasks.reduce((n,t)=>n+(t.labelHitCount||0),0),acceptedCount:(source.qualifiedSkuIds||[]).length,unresolvedErpCount:batchUnresolvedErpCount(source),unknownLegacyCount:totals.unknown||0,decisions:totals},lastProgressAt:source.lastProgressAt||null,lastNewSkuAt:source.lastNewSkuAt||null,lastDiscoveryAt:source.lastDiscoveryAt||null,lastErpReadyAt:source.lastErpReadyAt||null,lastLabelHitAt:source.lastLabelHitAt||null,lastAcceptedAt:source.lastAcceptedAt||null,tasks,browser,events:(source.diagnosticEvents||[]).slice(-120)}};
         }
         case "categoryDeleteBatch": {
           const id=String(m.batchId||"");

@@ -520,6 +520,66 @@ function render(batch, archive = history, tasks = savedTasks, nextCloudSync = cl
       $('kpiRub').textContent = formatUnifiedPriceText(batch.options) || '未设置';
     }
   }
+  const funnelBar = $('funnelBar'), funnelMetrics = $('funnelMetrics');
+  if (funnelBar && funnelMetrics) {
+    funnelBar.hidden = !batch;
+    if (batch) {
+      const f = batch.funnel || (() => {
+        const totals = { discovered: 0, erpReady: 0, erpPending: 0, labelHit: 0, added: 0, duplicate: 0, transportBlocked: 0, priceOutside: 0, incompleteFields: 0 };
+        for (const t of stores) {
+          const d = t.diagnosticDecisions || {};
+          const acc = batch.results?.[t.sellerKey]?.products || {};
+          const red = new Set([...(t.labelHitSkus || []), ...(t.incompleteCandidates || []).map(x => x.sku), ...Object.keys(acc)]);
+          for (const [sku, o] of Object.entries(d)) if (['accepted', 'eligible', 'pool_duplicate', 'history_duplicate', 'batch_duplicate', 'transport_blocked', 'price_outside', 'data_pending', 'invalid_candidate', 'target_limit'].includes(o)) red.add(sku);
+          let added = 0, duplicate = 0, transportBlocked = 0, priceOutside = 0, incompleteFields = 0;
+          for (const sku of red) {
+            const o = d[sku];
+            if (acc[sku] || o === 'accepted') added++;
+            else if (['pool_duplicate', 'history_duplicate', 'batch_duplicate'].includes(o)) duplicate++;
+            else if (o === 'transport_blocked') transportBlocked++;
+            else if (o === 'price_outside') priceOutside++;
+            else incompleteFields++;
+          }
+          totals.discovered += Math.max(Number(t.discoveredCount) || 0, (t.discoveredSkus || []).length, red.size);
+          totals.erpReady += Math.max(Number(t.erpReadyCount) || 0, (t.erpReadySkus || []).length);
+          totals.erpPending += Number(t.unresolvedErpCount ?? t.pendingCount ?? 0);
+          totals.added += added; totals.duplicate += duplicate; totals.transportBlocked += transportBlocked; totals.priceOutside += priceOutside; totals.incompleteFields += incompleteFields;
+          totals.labelHit += added + duplicate + transportBlocked + priceOutside + incompleteFields;
+        }
+        return totals;
+      })();
+      funnelMetrics.innerHTML = [
+        `<span class="funnel-chip">已发现 <b>${f.discovered}</b></span>`,
+        `<span class="funnel-arrow">→</span>`,
+        `<span class="funnel-chip">ERP 就绪 <b>${f.erpReady}</b></span>`,
+        `<span class="funnel-arrow">→</span>`,
+        `<span class="funnel-chip strong">红标命中 <b>${f.labelHit}</b></span>`,
+        `<span class="funnel-eq">=</span>`,
+        `<span class="funnel-chip accent">最终新增 <b>${f.added}</b></span>`,
+        `<span class="funnel-chip">重复 <b>${f.duplicate}</b></span>`,
+        `<span class="funnel-chip">运输排除 <b>${f.transportBlocked}</b></span>`,
+        `<span class="funnel-chip">价格排除 <b>${f.priceOutside}</b></span>`,
+        `<span class="funnel-chip ${f.incompleteFields > 0 ? 'warn' : ''}">字段待补全 <b>${f.incompleteFields}</b></span>`,
+      ].join('');
+      const incompleteItems = stores.flatMap(t => (t.incompleteCandidates || []).map(item => ({ ...item, categoryTitle: t.name || t.label || t.sellerKey })));
+      const incompleteBox = $('incompleteBox'), incompleteTitle = $('incompleteTitle'), incompleteList = $('incompleteList');
+      if (incompleteBox && incompleteTitle && incompleteList) {
+        incompleteBox.hidden = incompleteItems.length === 0;
+        incompleteTitle.textContent = `红标字段待补全 (${incompleteItems.length})`;
+        incompleteList.innerHTML = incompleteItems.slice(0, 100).map(item => {
+          const safeLink = /^https:\/\/www\.ozon\.ru\/product\//.test(String(item.link || '')) ? item.link : `https://www.ozon.ru/product/${encodeURIComponent(item.sku)}/`;
+          const missingText = (item.missingFields || []).length ? `缺：${item.missingFields.join('、')}` : '字段不完整';
+          return `<div class="incomplete-item">
+            <div class="incomplete-main">
+              <a class="incomplete-link" href="${esc(safeLink)}" target="_blank" rel="noopener noreferrer">${esc(item.name || `SKU ${item.sku}`)}</a>
+              <span class="incomplete-meta">SKU ${esc(item.sku)}${item.price ? ` · ${esc(item.price)}` : ''} · ${esc(item.categoryTitle || '')}</span>
+            </div>
+            <span class="incomplete-tag">${esc(missingText)}</span>
+          </div>`;
+        }).join('');
+      }
+    }
+  }
   const updatedTime = formatShortTime(batch?.lastProgressAt || batch?.updatedAt);
   $('summary').textContent = batch ? (updatedTime ? `最近更新 ${updatedTime}` : '') : '暂无批次';
   $('message').textContent = noNewSkuMinutes >= 2

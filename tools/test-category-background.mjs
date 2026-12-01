@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.7.1',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.7.2',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -966,7 +966,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.7.1');
+assert.equal(hudSample.hud.version, '0.7.2');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);
@@ -1285,4 +1285,53 @@ await runner.handle({ type: 'categorySample', batchId: batch.id, attemptId: batc
 pageDiag = (await runner.handle({ type: 'categoryDiagnostic', batchId: batch.id })).diagnostic;
 assert.equal(pageDiag.currentPageMetrics.trigger, 'scanning', 'latest in-page snapshot is exported independently');
 assert.equal(pageDiag.currentPageMetrics.heapUsedMb, null);
+
+// V1.84: Incomplete red-badge candidates persist cleanly, resolve when complete, and funnel sums strictly match labelHit.
+await runner.handle({ type: 'categoryStop' });
+batch = (await runner.handle({ type: 'categoryStart', urls: [synUrl1], targetCount: 10, confirmArchiveOverflow: true })).batch;
+const funnelPage = batch.stores[0].pageUrl;
+await runner.handle({
+  type: 'categorySample',
+  batchId: batch.id,
+  attemptId: batch.attemptId,
+  categoryUrl: funnelPage,
+  discoverSkus: ['984001', '984002', '984003', '984004', '984005'],
+  erpReadySkus: ['984001', '984002', '984003', '984004', '984005'],
+  labelHitSkus: ['984001', '984002', '984003', '984004'],
+  observedSkus: ['984001', '984002', '984003', '984005'],
+  pendingSkus: ['984004'],
+  skuDecisions: { '984001': 'eligible', '984002': 'transport_blocked', '984003': 'price_outside', '984004': 'data_pending', '984005': 'no_label' },
+  products: [{ sku: '984001', name: 'funnel-ok', link: 'https://www.ozon.ru/product/funnel-ok-984001/', price: '200 ¥', commissions: ['12%'], monthlySales: '30', fulfillment: 'FBS', dimensions: '10x10x10', weight: '300g', qualified: true, shippingRisk: { type: 'clear' } }],
+  incompleteCandidates: [{ sku: '984004', name: 'funnel-missing-dim', link: 'https://www.ozon.ru/product/funnel-missing-984004/', price: '260 ¥', missingFields: ['长宽高', '重量'] }],
+}, { tab: { id: batch.tabId, url: funnelPage } });
+batch = (await runner.handle({ type: 'categoryGet' })).batch;
+assert.equal(batch.stores[0].incompleteCandidates.length, 1);
+assert.deepEqual(Array.from(batch.stores[0].incompleteCandidates[0].missingFields), ['长宽高', '重量']);
+const f1 = batch.funnel;
+assert.equal(f1.discovered, 5);
+assert.equal(f1.erpReady, 5);
+assert.equal(f1.labelHit, 4);
+assert.equal(f1.added, 1);
+assert.equal(f1.transportBlocked, 1);
+assert.equal(f1.priceOutside, 1);
+assert.equal(f1.incompleteFields, 1);
+assert.equal(f1.added + f1.duplicate + f1.transportBlocked + f1.priceOutside + f1.incompleteFields, f1.labelHit, 'funnel breakdown sums exactly to labelHit');
+// Once 984004 completes and is accepted, it leaves incompleteCandidates and moves to added.
+await runner.handle({
+  type: 'categorySample',
+  batchId: batch.id,
+  attemptId: batch.attemptId,
+  categoryUrl: funnelPage,
+  observedSkus: ['984004'],
+  pendingSkus: [],
+  skuDecisions: { '984004': 'eligible' },
+  products: [{ sku: '984004', name: 'funnel-missing-dim', link: 'https://www.ozon.ru/product/funnel-missing-984004/', price: '260 ¥', commissions: ['12%'], monthlySales: '25', fulfillment: 'FBO', dimensions: '20x15x10', weight: '400g', qualified: true, shippingRisk: { type: 'clear' } }],
+}, { tab: { id: batch.tabId, url: funnelPage } });
+batch = (await runner.handle({ type: 'categoryGet' })).batch;
+assert.equal(batch.stores[0].incompleteCandidates.length, 0, 'resolved candidate is removed from incompleteCandidates');
+assert.equal(batch.funnel.added, 2);
+assert.equal(batch.funnel.incompleteFields, 0);
+const funnelDiag = (await runner.handle({ type: 'categoryDiagnostic', batchId: batch.id })).diagnostic;
+assert.equal(funnelDiag.funnel.labelHit, 4);
+assert.equal(funnelDiag.funnel.added, 2);
 console.log("category background runner tests passed");

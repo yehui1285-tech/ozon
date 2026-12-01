@@ -194,6 +194,17 @@
         <div class="kpi-tile"><div class="kpi-label">价格筛选</div><div class="kpi-value small" id="kpiRub">未设置</div></div>
       </div>
 
+      <div id="funnelBar" class="funnel-bar" hidden>
+        <div class="funnel-row" id="funnelMetrics"></div>
+        <details id="incompleteBox" class="fold-box incomplete-box" hidden>
+          <summary>
+            <span id="incompleteTitle">红标字段待补全 (0)</span>
+            <span class="fold-sub">命中红标但缺长宽高/重量/价格等，未进入正式商品池 · 点击展开 ▾</span>
+          </summary>
+          <div id="incompleteList" class="incomplete-list"></div>
+        </details>
+      </div>
+
       <div id="continueBar" class="continue-bar" hidden>
         <div class="continue-bar-info">
           <strong id="continueTitle">下一轮续扫</strong>

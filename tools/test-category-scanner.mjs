@@ -398,7 +398,7 @@ const makeDelayedCard = () => makeEl({
   ],
 });
 const mixRed = card('89001', 'mix-red', '选品标签： 符合要求');
-const mixNoLabel = card('89002', 'mix-no', '无标签');
+const mixNoLabel = card('89002', 'mix-no', '选品标签： 不符合要求');
 const viewportWaitList = () => makeEl({ widget: 'tileGridDesktop', children: [mixRed, mixNoLabel, makeDelayedCard()] });
 let activeViewportList = viewportWaitList();
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [activeViewportList] : [];
@@ -516,10 +516,10 @@ bg.scrollY = 0;
 let pollScreenReady = false;
 let currentPairIndex = 0;
 const makeScreenPair = (idx, ready) => [
-  card(String(92000 + idx * 2), `ready-${idx}`, '无标签'),
+  card(String(92000 + idx * 2), `ready-${idx}`, '选品标签： 不符合要求'),
   makeEl({
     text: ready
-      ? `无标签\n200,00 ¥\n毛子ERP\nrFBS佣金：10%\nSKU：${92001 + idx * 2}\n月销量：20\n发货模式：FBS\n长宽高：10×10×10\n重量：500g`
+      ? `选品标签： 不符合要求\n200,00 ¥\n毛子ERP\nrFBS佣金：10%\nSKU：${92001 + idx * 2}\n月销量：20\n发货模式：FBS\n长宽高：10×10×10\n重量：500g`
       : `200,00 ¥\n毛子ERP\nSKU：${92001 + idx * 2}\n月销量：加载中`,
     children: [makeEl({ tag: 'A', href: `https://www.ozon.ru/product/p-${92001 + idx * 2}/`, text: `delayed-${idx}` })],
   }),
@@ -650,7 +650,7 @@ bg.document.hidden = false;
 bg.document.documentElement.scrollHeight = 100000;
 bg.scrollBy = (_x, y) => { bg.scrollY += y; };
 bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500';
-const syntheticCardsBatch1 = Array.from({ length: 504 }, (_, idx) => card(String(95000 + idx), `china-${idx}`, '无标签'));
+const syntheticCardsBatch1 = Array.from({ length: 504 }, (_, idx) => card(String(95000 + idx), `china-${idx}`, '选品标签： 不符合要求'));
 const syntheticList = makeEl({ widget: 'tileGridDesktop', children: syntheticCardsBatch1.slice(0, 24) });
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [syntheticList] : [];
 bg.chrome.runtime.sendMessage = (m, cb) => { reported.push(m); cb({ ok: true }); };
@@ -668,7 +668,7 @@ assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'500 discovered
 bg.document.documentElement.scrollHeight=bg.scrollY+bg.innerHeight;
 for(let i=0;i<5;i++){fakeNow+=4000;wake('syn-p1');await new Promise(setImmediate);}
 assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'slow infinite-scroll response gets the full bottom wait');
-const lateBottomCard=card('95504','late-bottom','无标签');lateBottomCard.parentElement=syntheticList;syntheticList.children.push(lateBottomCard);
+const lateBottomCard=card('95504','late-bottom','选品标签： 不符合要求');lateBottomCard.parentElement=syntheticList;syntheticList.children.push(lateBottomCard);
 fakeNow+=4000;wake('syn-p1');await new Promise(setImmediate);
 for(let i=0;i<5;i++){fakeNow+=4000;wake('syn-p1');await new Promise(setImmediate);}
 assert.equal(reported.some(m=>m.type==='categoryPageDone'),false,'new SKU at unchanged document height resets the bottom wait');
@@ -920,7 +920,7 @@ bg.document.hidden = false;
 bg.document.documentElement.scrollHeight = 100000;
 bg.scrollBy = (_x, y) => { noDataScrollSteps.push(y); bg.scrollY += y; };
 bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=8678&page=4';
-const noDataLiveList = makeEl({ widget: 'tileGridDesktop', children: [noDataNonQualifiedCard, card('4756276999', 'normal-ready', '无标签')] });
+const noDataLiveList = makeEl({ widget: 'tileGridDesktop', children: [noDataNonQualifiedCard, card('4756276999', 'normal-ready', '选品标签： 不符合要求')] });
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [noDataLiveList] : [];
 backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'v181-nodata-fastpass', categoryUrl: bg.location.href }, {}, () => {});
 await new Promise(setImmediate);
@@ -1031,5 +1031,97 @@ delayedRed.innerText=delayedRed.textContent=delayedRed.innerText.replace('月销
 fakeNow+=1000;wake('late-red-reopen');await new Promise(setImmediate);
 assert.ok(reported.flatMap(m=>m.products||[]).some(p=>p.sku==='5468881011'),'runner captures later-complete red SKU even if it was observed before');
 backgroundListener({type:'categoryScanStop',batchId:'hidden-b',attemptId:'late-red-reopen'},{},()=>{});
+
+// V1.84: Visual red badge detection (custom label text + HSV red background), shadowRoot ERP panel, 3s no-label stability window, incomplete candidate capture, and bottom 400px recheck.
+const visualBgMap = new WeakMap();
+const prevGetComputedStyle = context.getComputedStyle;
+context.getComputedStyle = (el) => ({ display: 'block', visibility: 'visible', backgroundColor: visualBgMap.get(el) || 'rgba(0, 0, 0, 0)' });
+const redBadgePill = makeEl({ tag: 'SPAN', text: '高潜爆款' });
+redBadgePill.getBoundingClientRect = () => ({ width: 68, height: 22, top: 10, bottom: 32 });
+visualBgMap.set(redBadgePill, 'rgb(239, 68, 68)');
+const labelKeyEl = makeEl({ tag: 'SPAN', text: '选品标签：' });
+labelKeyEl.getBoundingClientRect = () => ({ width: 60, height: 22, top: 10, bottom: 32 });
+const labelRowEl = makeEl({ tag: 'DIV', text: '选品标签： 高潜爆款', children: [labelKeyEl, redBadgePill] });
+const visualRedCard = makeEl({
+  text: '选品标签： 高潜爆款\n648,71 ¥\n毛子ERP\nrFBS佣金 12%\nSKU：840001\n月销量 24\n发货模式 FBO\n长 宽 高 250 x 180 x 100mm\n重 量 650g',
+  children: [makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/visual-red-840001/', text: 'visual-red-item' }), makeEl({ text: '毛子ERP', children: [labelRowEl] })],
+});
+const pinkBadgePill = makeEl({ tag: 'SPAN', text: '热销' });
+pinkBadgePill.getBoundingClientRect = () => ({ width: 48, height: 22, top: 10, bottom: 32 });
+visualBgMap.set(pinkBadgePill, 'rgb(255, 228, 230)');
+const pinkKeyEl = makeEl({ tag: 'SPAN', text: '选品标签：' });
+pinkKeyEl.getBoundingClientRect = () => ({ width: 60, height: 22, top: 10, bottom: 32 });
+const pinkRowEl = makeEl({ tag: 'DIV', text: '选品标签： 热销', children: [pinkKeyEl, pinkBadgePill] });
+const pinkNonRedCard = makeEl({
+  text: '选品标签： 热销\n648,71 ¥\n毛子ERP\nrFBS佣金 12%\nSKU：840002\n月销量 24\n发货模式 FBO\n长 宽 高 250 x 180 x 100mm\n重 量 650g',
+  children: [makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/pink-card-840002/', text: 'pink-item' }), makeEl({ text: '毛子ERP', children: [pinkRowEl] })],
+});
+const shadowPill = makeEl({ tag: 'SPAN', text: '精选红标' });
+shadowPill.getBoundingClientRect = () => ({ width: 68, height: 22, top: 10, bottom: 32 });
+visualBgMap.set(shadowPill, 'rgba(220, 38, 38, 0.95)');
+const shadowKeyEl = makeEl({ tag: 'SPAN', text: '选品标签：' });
+shadowKeyEl.getBoundingClientRect = () => ({ width: 60, height: 22, top: 10, bottom: 32 });
+const shadowLabelRow = makeEl({ tag: 'DIV', text: '选品标签： 精选红标', children: [shadowKeyEl, shadowPill] });
+const shadowHost = makeEl({ tag: 'MAOZIERP-UI', text: '' });
+shadowHost.shadowRoot = makeEl({
+  text: '毛子ERP\n选品标签： 精选红标\n648,71 ¥\nrFBS佣金 12%\nSKU：840003\n月销量 35\n发货模式 FBS\n长 宽 高 200 x 150 x 80mm\n重 量 450g',
+  children: [shadowLabelRow],
+});
+const shadowErpCard = makeEl({
+  text: 'shadow-item\n648,71 ¥',
+  children: [makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/shadow-item-840003/', text: 'shadow-item' }), shadowHost],
+});
+const missingDimRedCard = screenshotCard('840004', 'missing-dim-item');
+missingDimRedCard.innerText = missingDimRedCard.textContent = missingDimRedCard.innerText.replace('长 宽 高 250 x 180 x 100mm', '长 宽 高 暂无');
+const v184List = makeEl({ widget: 'tileGridDesktop', children: [visualRedCard, pinkNonRedCard, shadowErpCard, missingDimRedCard] });
+const v184Read = reader.read(context.location.href, {}, v184List);
+assert.deepEqual(Array.from(v184Read.products, p => p.sku).sort(), ['840001', '840003'], 'visual HSV red badge and shadowRoot ERP panel both qualify');
+assert.equal(v184Read.skuDecisions['840002'], 'no_label', 'pale pink background does not trigger red badge');
+assert.equal(v184Read.skuDecisions['840004'], 'data_pending', 'red badge missing dimensions stays data_pending');
+assert.equal(v184Read.incompleteCandidates.length, 1, 'incomplete red badge candidate is preserved with missing fields');
+assert.equal(v184Read.incompleteCandidates[0].sku, '840004');
+assert.ok(v184Read.incompleteCandidates[0].missingFields.includes('长宽高'));
+
+// V1.84: 3-second stability window for sales>=1 without badge, while 0-sales / no-data still fast-passes.
+let v184Now = 10000;
+const waitState = { sinceBySku: new Map(), waitMs: 3000, now: () => v184Now };
+const waitCard = card('840005', 'wait-no-label', '待观察');
+const zeroSalesCard = card('840006', 'zero-sales', '待观察');
+zeroSalesCard.innerText = zeroSalesCard.textContent = zeroSalesCard.innerText.replace('月销量：20', '月销量：0');
+const waitWindowList = makeEl({ widget: 'tileGridDesktop', children: [waitCard, zeroSalesCard] });
+const w1 = reader.read(context.location.href, {}, waitWindowList, null, null, null, waitState);
+assert.ok(w1.noLabelWaitingSkus.includes('840005') && w1.pendingSkus.includes('840005'), 'sales>=1 without badge waits inside 3s stability window');
+assert.ok(!w1.observedSkus.includes('840005'), '840005 is not prematurely marked observed before 3s');
+assert.equal(w1.skuDecisions['840006'], 'no_label', '0-sales without badge fast-passes immediately');
+v184Now += 2500;
+const w2 = reader.read(context.location.href, {}, waitWindowList, null, null, null, waitState);
+assert.ok(w2.pendingSkus.includes('840005'), '840005 still waits at 2.5s');
+v184Now += 600;
+const w3 = reader.read(context.location.href, {}, waitWindowList, null, null, null, waitState);
+assert.equal(w3.skuDecisions['840005'], 'no_label', '840005 settles to no_label once 3s window elapses');
+assert.ok(w3.observedSkus.includes('840005'));
+context.getComputedStyle = prevGetComputedStyle;
+
+// V1.84: Bottom 400px scroll-up recheck triggers once at bottom before synthetic pagination.
+reported.length = 0; timers.clear(); bg.scrollY = 1200; bg.document.hidden = false;
+bg.document.documentElement.scrollHeight = 2000;
+const scrollHistory = [];
+const prevScrollTo = bg.scrollTo, prevScrollBy = bg.scrollBy;
+bg.scrollTo = (_x, y) => { scrollHistory.push(y); bg.scrollY = y; };
+bg.scrollBy = (_x, y) => { bg.scrollY = Math.min(Math.max(0, bg.document.documentElement.scrollHeight - bg.innerHeight), Math.max(0, bg.scrollY + y)); };
+bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=8678';
+const bottomList = makeEl({ widget: 'tileGridDesktop', children: [screenshotCard('840007', 'bottom-recheck-item')] });
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [bottomList] : [];
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'bottom-recheck-1', categoryUrl: bg.location.href }, {}, () => {});
+for (let i = 0; i < 6; i++) {
+  await new Promise(setImmediate);
+  fakeNow += 2000;
+  wake('bottom-recheck-1');
+}
+await new Promise(setImmediate);
+assert.ok(scrollHistory.includes(800), 'reaching bottom triggers a 400px upward recheck scroll');
+backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'bottom-recheck-1' }, {}, () => {});
+bg.scrollTo = prevScrollTo;
+bg.scrollBy = prevScrollBy;
 
 console.log('category scanner real-core synthetic DOM tests passed');

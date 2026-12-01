@@ -1,5 +1,14 @@
 # CHANGELOG.md - Ozon 项目续接记录
 
+## 2026-12-01 - V1.84 / 0.7.2 类目红标识别准确率升级、字段待补全分流与筛选漏斗
+
+- 借鉴 `OzonPicker 2.4.72` 源码分析结果并保留本系统完整找品/核价/查重优势，聚焦提升类目选品识别准确率与发现率：
+  - `category-scanner.js`：升级红标双引擎识别（保留原文字匹配，新增 `选品标签` 同行 HSV 红色背景色 + 几何对齐校验，兼容自定义红标文案，排除浅粉底与显式负向文案），支持 `maozierp-ui` `shadowRoot` 穿透与 SKU 唯一匹配的紧邻 ERP 面板；对有销量（`>= 1`）且字段齐但暂无红标的卡片引入 `3s`（后台 `5s`）无标签稳定观察窗，`暂无数据`/`0` 销量/显式负向保持 `0s` 即时放行；对红标命中但缺长宽高/重量等字段的卡片输出 `incompleteCandidates` 及缺失项清单；前台到达页底且无原生下一页/结束标记时新增向上回滚 `400px` 再落底二次复核。
+  - `category-background.js`、`category.html`、`category.css`、`category.js`：沉淀 `task.incompleteCandidates`（补齐入池或被排除后自动移出），新增严格互斥可加总的批次/类目筛选漏斗（`已发现 → ERP 就绪 → 红标命中 = 最终新增 + 重复 + 运输排除 + 价格排除 + 字段待补全`）与管理页 `#funnelBar` / `#incompleteBox` 展示，并在 JSON 运行诊断导出 `funnel` 与 `incompleteCandidates`。
+- 扩展版本号升级至 `0.7.2`，工作台同步升级 `V1.84`（`app/api/ozon/extension/route.ts`、`lib/app-version.ts`、`lib/ozon/extension-zip.txt`、`public/ozon-workbench-nav.js`），独立分享版同步构建并验证零工作台泄漏。
+- 验证：新增 V1.84 视觉红标/Shadow DOM/3 秒观察窗/字段待补全/页底回滚 400px 及漏斗加总回归测试；Ozon 全量 `npm test`、`tools/build-release.ps1` 通过；工作台共享核心锁、`tsc --noEmit`、276/276 单测及生产构建 `vinext build` 通过。无新增 D1 迁移。
+- 双版 SHA-256：工作台扩展 `04AC4F7869A2136EA126D0E33F3BAED825FD4EBEAFF288CDCB3A7BE37EE49CC8`；独立版 `3B4BC02D279641F7760CB8307608689DCC0FE59D5DCDD2A698055FE97DBE2D48`。工作台源提交 `3c73638e9271e5bcbeb3dd033bf81ff5cac2eb16`（待部署上线）。回滚目录 `_备份_20261201_v184_detection_and_funnel_before`（已轮换移除最旧的 V179 备份，保留最新 5 份）。真实浏览器同类目同价格区间对照实测待用户安装后执行。
+
 ## 2026-12-01 - V1.83 / 0.7.1 类目持续扫描、减少主动换页与诊断
 
 - 用户反馈 v0.7.0 的第二个类目已到 Page 5，批次共查 478 个 SKU；当前代码计数翻页和 72 件历史追赶会造成重复加载。取消所有仅凭滚动次数或 SKU 数量的主动翻页；确认页底跟随真实下一页，前台无限流稳定底部持续 30 秒无新增且实查新商品、复查完毕后方尝试合成下页，无证据/纯重复则保留同页暂停；后台未确认底部保持等待。保持原红标读取与复查规则。
