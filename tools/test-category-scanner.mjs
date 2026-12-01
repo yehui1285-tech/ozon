@@ -164,7 +164,7 @@ await new Promise(setImmediate);assert.equal(reported[0].type,'categorySample');
 // V1.60: skipSkus skips already-observed cards, delta reporting avoids duplicate payloads,
 // and long pages proactively paginate once scrolls reach PROACTIVE_NEXT_PAGE_SCROLLS.
 context.document.querySelectorAll = (selector) => selector.includes('tileGridDesktop') ? [mainList] : [];
-const skippedResult = reader.read(context.location.href, {}, undefined, new Set(['10001', '10002']));
+const skippedResult = reader.read(context.location.href, {}, undefined, new Set(['10001', '10002']), new Set(['10001']));
 assert.equal(skippedResult.available, true, 'skipped page still marks catalog available');
 assert.ok(!skippedResult.products.some(p => p.sku === '10001'), 'skipped observed SKU must not be re-parsed into products');
 assert.ok(skippedResult.observedSkus.includes('10001') && skippedResult.observedSkus.includes('10002'), 'skipped SKUs stay observed');
@@ -348,7 +348,7 @@ const fastCard = makeEl({
 });
 const fastList = makeEl({ widget: 'tileGridDesktop', children: [fastCard] });
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [fastList] : [];
-backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'fast-skip-1', categoryUrl: bg.location.href, observedSkus: ['88001'] }, {}, () => {});
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'fast-skip-1', categoryUrl: bg.location.href, observedSkus: ['88001'], settledPositiveSkus: ['88001'] }, {}, () => {});
 await new Promise(setImmediate);
 assert.equal(scrollSteps[0], 600, 'fastSkip scrolls 0.75x innerHeight (600px for 800px height)');
 let lastTimer = [...timers.values()].at(-1);
@@ -451,7 +451,7 @@ const deepRedCard = screenshotCard('89011', 'deep-red');
 const shallowOnlyList = makeEl({ widget: 'tileGridDesktop', children: [observedFiller] });
 const deepHitList = makeEl({ widget: 'tileGridDesktop', children: [observedFiller, deepRedCard] });
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [bg.scrollY >= 30000 ? deepHitList : shallowOnlyList] : [];
-backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'revisit-deep', categoryUrl: bg.location.href, observedSkus: ['89010'], pendingSkus: ['89011'], revisitPendingOnly: true }, {}, () => {});
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'revisit-deep', categoryUrl: bg.location.href, observedSkus: ['89010'], settledPositiveSkus: ['89010'], pendingSkus: ['89011'], revisitPendingOnly: true }, {}, () => {});
 await new Promise(setImmediate);
 assert.equal(deepSteps[0], 600, 'revisit uses 0.75x fastSkip on observed-only viewports without target pending');
 for (let i = 0; i < 65 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
@@ -563,7 +563,7 @@ const freshUnobservedCard = card('93002', 'fresh-item', '符合要求');
 const catchupObservedList = makeEl({ widget: 'tileGridDesktop', children: [observedOnlyCard] });
 const catchupFreshList = makeEl({ widget: 'tileGridDesktop', children: [freshUnobservedCard] });
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [catchupScreen === 'observed' ? catchupObservedList : catchupFreshList] : [];
-backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'catchup-fast', categoryUrl: bg.location.href, observedSkus: ['93001'], pendingSkus: ['99999'] }, {}, () => {});
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'catchup-fast', categoryUrl: bg.location.href, observedSkus: ['93001'], settledPositiveSkus: ['93001'], pendingSkus: ['99999'] }, {}, () => {});
 await new Promise(setImmediate);
 assert.equal(scrollSteps[0], 600, 'catch-up fastSkip uses 0.75x scroll step even when off-screen pending.size > 0');
 assert.equal([...timers.values()].at(-1)?.ms, context.OzonCategoryScanner.FAST_SKIP_SETTLE_MS);
@@ -948,5 +948,43 @@ mutableCard.children.forEach(c => { c.parentElement = mutableCard; });
 mutableReady = true;
 const secondCacheRead = reader.read('https://www.ozon.ru/category/demo-123/', {}, mutableList);
 assert.equal(secondCacheRead.products.some(p => p.sku === '998801'), mutableReady, 'WeakMap parse cache invalidates on DOM text change and captures qualified product');
+
+// Nested wrappers describe one badge; two independent badge rows remain ambiguous.
+const nestedLabel = '选品标签： 符合要求';
+const nestedRed = screenshotCard('5468881009', 'inverter');
+const nestedRow = makeEl({ text: nestedLabel, children: [makeEl({ text: nestedLabel })] });
+nestedRed.children[1] = makeEl({ text: `毛子ERP\n${nestedLabel}`, children: [nestedRow] });
+nestedRed.children[1].parentElement = nestedRed;
+const nestedList = makeEl({ widget: 'tileGridDesktop', children: [nestedRed] });
+assert.equal(reader.read(context.location.href, { minPrice: 100 }, nestedList).skuDecisions['5468881009'], 'eligible', 'one nested badge still identifies the matching product');
+const imageLogoCard = screenshotCard('5468881012', 'image-logo');
+imageLogoCard.innerText = imageLogoCard.textContent = imageLogoCard.innerText.replace('毛子ERP', 'SKU：5468881012').replace('rFBS佣金 ', 'rFBS佣金：');
+imageLogoCard.children[1].innerText = imageLogoCard.children[1].textContent = nestedLabel;
+assert.equal(reader.read(context.location.href, {}, makeEl({ widget: 'tileGridDesktop', children: [imageLogoCard] })).skuDecisions['5468881012'], 'eligible', 'explicitly matched ERP SKU supports textual badge even with image-only logo');
+const duplicateRows = screenshotCard('5468881010', 'ambiguous-badge');
+duplicateRows.children[1] = makeEl({ text: `毛子ERP\n${nestedLabel}\n${nestedLabel}`, children: [makeEl({ text: nestedLabel }), makeEl({ text: nestedLabel })] });
+duplicateRows.children[1].parentElement = duplicateRows;
+assert.equal(reader.read(context.location.href, {}, makeEl({ widget: 'tileGridDesktop', children: [duplicateRows] })).labelHitSkus.length, 0, 'independent duplicate badge rows are not trusted');
+
+const priorNoLabel = new Set(['5468881009']);
+assert.equal(reader.read(context.location.href, { minPrice: 100 }, nestedList, priorNoLabel).products[0]?.sku, '5468881009', 'previous no-label/legacy observed SKU can be collected when a red badge appears');
+assert.equal(reader.read(context.location.href, { minPrice: 100 }, nestedList, priorNoLabel, new Set(['5468881009'])).products.length, 0, 'already resolved positive SKU is still skipped');
+
+const delayedRed = screenshotCard('5468881011', 'late-erp');
+delayedRed.innerText = delayedRed.textContent = delayedRed.innerText.replace('月销量 24', '月销量 暂无数据');
+const delayedRedList = makeEl({ widget: 'tileGridDesktop', children: [delayedRed] });
+assert.equal(reader.read(context.location.href, {}, delayedRedList, new Set(['5468881011'])).pendingSkus.includes('5468881011'), true, 'red badge on previously observed SKU reopens incomplete fields');
+
+reported.length=0; timers.clear(); bg.scrollY=0; bg.document.hidden=false;
+bg.location.href='https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=8678&page=4';
+bg.document.querySelectorAll=s=>s.includes('tileGridDesktop')?[delayedRedList]:[];
+backgroundListener({type:'categoryScanStart',batchId:'hidden-b',attemptId:'late-red-reopen',categoryUrl:bg.location.href,observedSkus:['5468881011']},{},()=>{});
+await new Promise(setImmediate);
+const reopenedReport=reported.find(m=>m.type==='categorySample');
+assert.ok(reopenedReport.reopenedSkus.includes('5468881011')&&reopenedReport.pendingSkus.includes('5468881011'),'runner reports reopened red SKU for durable review');
+delayedRed.innerText=delayedRed.textContent=delayedRed.innerText.replace('月销量 暂无数据','月销量 24');
+fakeNow+=1000;wake('late-red-reopen');await new Promise(setImmediate);
+assert.ok(reported.flatMap(m=>m.products||[]).some(p=>p.sku==='5468881011'),'runner captures later-complete red SKU even if it was observed before');
+backgroundListener({type:'categoryScanStop',batchId:'hidden-b',attemptId:'late-red-reopen'},{},()=>{});
 
 console.log('category scanner real-core synthetic DOM tests passed');

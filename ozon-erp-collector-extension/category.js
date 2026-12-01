@@ -746,6 +746,20 @@ async function exportDiagnostic(batchId) {
 }
 $('exportDiagnostic').onclick = () => { const batchId = $('diagnosticHistory').value || state?.id; if (batchId) void exportDiagnostic(batchId); };
 $('diagnosticHistory').onchange = () => { $('exportDiagnostic').disabled = busy || (!state && !$('diagnosticHistory').value); };
+$('lookupDiagnosticSku').onclick = async () => {
+  const sku = $('diagnosticSku').value.trim(), batchId = $('diagnosticHistory').value || state?.id;
+  const result = $('diagnosticSkuResult');
+  if (!/^\d{1,24}$/.test(sku)) { result.textContent = '请输入 1–24 位数字 SKU'; return; }
+  if (!batchId) { result.textContent = '请先选择一个批次'; return; }
+  result.textContent = '查询中…';
+  try {
+    const r = await send({ type: 'categoryDiagnostic', batchId });
+    const matches = (r.diagnostic?.tasks || []).filter(t => Object.hasOwn(t.diagnosticDecisions || {}, sku));
+    result.textContent = matches.length
+      ? matches.map(t => `${t.key}: ${diagnosticLabels[t.diagnosticDecisions[sku]] || t.diagnosticDecisions[sku]}`).join('；')
+      : '所选批次未找到该 SKU 的诊断记录（旧批次可能没有按 SKU 记录）';
+  } catch (e) { result.textContent = e.message; }
+};
 $('exportBatch').onclick = () => exportCsv(state?.id);
 $('exportHistoryBatch').onclick = () => exportCsv($('historyBatch').value);
 $('openScanTab').onclick = async () => {

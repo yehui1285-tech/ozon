@@ -638,7 +638,8 @@
     const pageNativeHidden=batch.backgroundExperiment?await nativePageHidden(batch.tabId):false;
     const targetPage=pageUrl(task);
     const pagePending=task.pendingByPage?(task.pendingByPage[targetPage]?.skus||[]):(task.pendingSkus||[]);
-    const ack=await bounded(chrome.tabs.sendMessage(batch.tabId,{type:'categoryScanStart',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:targetPage,options:batch.options,observedSkus:task.observedSkus||[],pendingSkus:pagePending,previousPageSkus:Array.isArray(task.lastPageDiscoveredSkus)?task.lastPageDiscoveredSkus:[],syntheticPage:task.syntheticPage===true,revisitPendingOnly:task.revisitingPendingPage===targetPage,recheckFromTop:!!task.pendingCount&&!task.pendingSkus?.length,pageNativeHidden,hud:hudSummary(batch)}));
+    const settledPositiveSkus=Object.entries(task.diagnosticDecisions||{}).filter(([,outcome])=>finalOutcomes.has(outcome)||['eligible','price_outside','transport_blocked'].includes(outcome)).map(([sku])=>sku);
+    const ack=await bounded(chrome.tabs.sendMessage(batch.tabId,{type:'categoryScanStart',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:targetPage,options:batch.options,observedSkus:task.observedSkus||[],settledPositiveSkus,knownLabelSkus:task.labelHitSkus||[],pendingSkus:pagePending,previousPageSkus:Array.isArray(task.lastPageDiscoveredSkus)?task.lastPageDiscoveredSkus:[],syntheticPage:task.syntheticPage===true,revisitPendingOnly:task.revisitingPendingPage===targetPage,recheckFromTop:!!task.pendingCount&&!task.pendingSkus?.length,pageNativeHidden,hud:hudSummary(batch)}));
     if(!ack?.ok)throw Error('扫描器未确认启动');
   }
   async function openCurrent(batch, create = false) {
@@ -1081,6 +1082,11 @@
             task[key]=[...set];task[countField]=set.size;
           }
           const observed = new Set(task.observedSkus || []),beforeObserved=observed.size;
+          const knownLabels=new Set(task.labelHitSkus||[]),reportedPending=new Set(Array.isArray(m.pendingSkus)?m.pendingSkus.map(String):[]),reopened=new Set();
+          for(const rawSku of Array.isArray(m.reopenedSkus)?m.reopenedSkus:[]){
+            const sku=String(rawSku),prior=task.diagnosticDecisions?.[sku];
+            if(/^\d{1,24}$/.test(sku)&&observed.has(sku)&&knownLabels.has(sku)&&reportedPending.has(sku)&&(!prior||['no_label','erp_pending','data_pending'].includes(prior))){observed.delete(sku);reopened.add(sku);}
+          }
           for (const sku of m.observedSkus || []) if (/^\d+$/.test(String(sku))) observed.add(String(sku));
           task.observedSkus = [...observed]; task.observedCount = observed.size;
           if (!effectiveHidden || observed.size > beforeObserved) {delete task.waitSince;delete task.waitReason;}
@@ -1111,7 +1117,7 @@
           if(m.skuDecisions && typeof m.skuDecisions==='object'&&!Array.isArray(m.skuDecisions)) {
             for(const [sku,outcome] of Object.entries(m.skuDecisions)) if(/^\d{1,24}$/.test(sku)&&discovered.has(sku)&&readerOutcomes.has(outcome)&&!finalOutcomes.has(decisions[sku])) {
               // A later incomplete rendering cannot erase a verified prior decision.
-              if(outcome==='erp_pending'&&decisions[sku]&&decisions[sku]!=='erp_pending')continue;
+               if(outcome==='erp_pending'&&decisions[sku]&&decisions[sku]!=='erp_pending'&&!reopened.has(sku))continue;
               decisions[sku]=outcome;
             }
           }
@@ -1307,7 +1313,12 @@
             for(const [sku,outcome] of Object.entries(t.diagnosticDecisions||{}))if(/^\d{1,24}$/.test(sku)&&diagnosticOutcomes.has(outcome)){const list=examples[outcome]||=[];if(list.length<5)list.push(sku);}
             const pendingByPageSummary = Object.fromEntries(Object.entries(t.pendingByPage || {}).map(([pUrl, entry]) => [pUrl, { count: Array.isArray(entry?.skus) ? entry.skus.length : 0, revisitAttempts: Number(entry?.revisitAttempts) || 0 }]));
             const unresolvedList = Array.isArray(t.unresolvedErpSkus) ? t.unresolvedErpSkus.slice(0, 50) : allPendingSkus(t).slice(0, 50);
-            return {key:t.sellerKey,status:t.status,pagePriceStatus:t.pagePriceStatus||null,removedFromQueue:t.removedFromQueue===true,counts,examples,observedCount:t.observedCount||0,discoveredCount:t.discoveredCount??null,erpReadyCount:t.erpReadyCount??null,labelHitCount:t.labelHitCount??null,pendingCount:t.pendingCount||0,unresolvedErpCount:Number(t.unresolvedErpCount??t.pendingCount??0),unresolvedErpSkus:unresolvedList,pendingByPage:pendingByPageSummary,qualifiedCount:t.qualifiedCount||0,waitReason:waitLabels[t.waitReason]||null,lastDiscoveryAt:t.lastDiscoveryAt||null,lastErpReadyAt:t.lastErpReadyAt||null,lastLabelHitAt:t.lastLabelHitAt||null,lastAcceptedAt:t.lastAcceptedAt||null,unknownDiscoveredCount:counts.unknown||0};
+            const diagnosticDecisions=Object.fromEntries(Object.entries(t.diagnosticDecisions||{}).filter(([sku,outcome])=>/^\d{1,24}$/.test(sku)&&diagnosticOutcomes.has(outcome)));
+            for(const rawSku of [...(t.observedSkus||[]),...(t.discoveredSkus||[]),...allPendingSkus(t)]){
+              const sku=String(rawSku);
+              if(/^\d{1,24}$/.test(sku)&&!Object.hasOwn(diagnosticDecisions,sku))diagnosticDecisions[sku]='unknown';
+            }
+            return {key:t.sellerKey,status:t.status,pagePriceStatus:t.pagePriceStatus||null,removedFromQueue:t.removedFromQueue===true,counts,examples,diagnosticDecisions,diagnosticDecisionsLimit:null,observedCount:t.observedCount||0,discoveredCount:t.discoveredCount??null,erpReadyCount:t.erpReadyCount??null,labelHitCount:t.labelHitCount??null,pendingCount:t.pendingCount||0,unresolvedErpCount:Number(t.unresolvedErpCount??t.pendingCount??0),unresolvedErpSkus:unresolvedList,pendingByPage:pendingByPageSummary,qualifiedCount:t.qualifiedCount||0,waitReason:waitLabels[t.waitReason]||null,lastDiscoveryAt:t.lastDiscoveryAt||null,lastErpReadyAt:t.lastErpReadyAt||null,lastLabelHitAt:t.lastLabelHitAt||null,lastAcceptedAt:t.lastAcceptedAt||null,unknownDiscoveredCount:counts.unknown||0};
           });
           const browser=source===batch&&source.status==='running'?await browserSnapshot(source):source.diagnosticBrowser||null;
           const totals={};for(const task of tasks)for(const [key,count] of Object.entries(task.counts))totals[key]=(totals[key]||0)+count;

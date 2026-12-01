@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.6.99',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.7.0',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -360,6 +360,8 @@ assert.ok(diagnostic.tasks[0].examples.pool_duplicate.includes('99010'));
 assert.ok(lastLookup.includes('99010') && lastLookup.includes('99011'), 'category checks only the reported sample');
 assert.ok(diagnostic.tasks[0].examples.history_duplicate.includes('99011'));
 assert.ok(diagnostic.tasks[0].examples.target_limit.includes('99103'));
+assert.deepEqual(diagnostic.tasks[0].diagnosticDecisions, batch.stores[0].diagnosticDecisions, 'diagnostic export includes per-SKU decisions for direct lookup');
+assert.equal(diagnostic.tasks[0].diagnosticDecisionsLimit, null, 'complete per-SKU decision map is exported without truncation');
 assert.equal(batch.stores[0].diagnosticCounts.no_label,1);
 assert.deepEqual({...batch.stores[0].diagnosticCounts},{accepted:2,no_label:1,pool_duplicate:1,history_duplicate:1,target_limit:1});
 assert.equal(diagnostic.browser.tabStatus,'complete');assert.equal(diagnostic.browser.tabActive,false);assert.equal(diagnostic.browser.windowFocused,false);
@@ -390,6 +392,14 @@ assert.equal(batch.diagnosticEvents.filter(e=>e.type==='watchdog_frozen').length
 const frozenDiagnostic=(await runner.handle({type:'categoryDiagnostic',batchId:batch.id})).diagnostic;
 assert.equal(frozenDiagnostic.browser.frozen,true);assert.equal(frozenDiagnostic.counters.decisions.transport_blocked,1);
 created.find(t=>t.id===batch.tabId).frozen=false;
+const reopenSample={...phaseSample,discoverSkus:['99201'],erpReadySkus:[],labelHitSkus:['99201'],observedSkus:[],reopenedSkus:['99201'],pendingSkus:['99200','99204','99201'],pendingCount:3,skuDecisions:{'99201':'erp_pending'}};
+batch=(await runner.handle(reopenSample,diagSender)).batch;
+assert.equal(batch.stores[0].observedSkus.includes('99201'),false,'late confirmed red badge reopens an earlier no-label SKU');
+assert.equal(batch.stores[0].pendingSkus.includes('99201'),true,'reopened SKU is retained for pending review');
+assert.equal(batch.stores[0].diagnosticDecisions['99201'],'erp_pending');
+batch=(await runner.handle({...reopenSample,reopenedSkus:[],observedSkus:['99201'],erpReadySkus:['99201'],pendingSkus:['99200','99204'],pendingCount:2,skuDecisions:{'99201':'price_outside'}},diagSender)).batch;
+assert.equal(batch.stores[0].observedSkus.includes('99201'),true,'resolved reopened SKU returns to observed');
+assert.equal(batch.stores[0].pendingSkus.includes('99201'),false);
 await runner.handle({type:'categoryStop'});
 data.ozonCategoryBatchV1.stores[0].discoveredCount=8;
 assert.equal((await runner.handle({type:'categoryDiagnostic',batchId:batch.id})).diagnostic.counters.unknownLegacyCount,3);
@@ -956,7 +966,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.6.99');
+assert.equal(hudSample.hud.version, '0.7.0');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);

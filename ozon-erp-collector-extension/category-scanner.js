@@ -273,7 +273,7 @@
     }
     return null;
   }
-  function readCards(list, core, categoryUrl, options = {}, skipSkus = null) {
+  function readCards(list, core, categoryUrl, options = {}, skipSkus = null, settledPositiveSkus = null, knownLabelSkus = null) {
     if (!list) return { products: [], observedSkus: [], discoverSkus:[], erpReadySkus:[], labelHitSkus:[], pendingSkus: [], pendingCount: 0, viewportSkus: [], viewportPendingSkus: [], viewportUnobservedSkus: [], viewportErpReadySkus: [], viewportObservedSkus: [], skuDecisions:{}, available: false };
     const products = [], observed = new Set(), discovered = new Set(), erpReady = new Set(), labelHit = new Set(), pending=new Set(), viewportSkus=new Set(), waitViewportSkus=new Set(), skuDecisions={}, decisionRank={erp_pending:0,no_label:1,data_pending:2,price_outside:3,transport_blocked:3,eligible:4};
     const seenCardSkus = new Set();
@@ -342,7 +342,10 @@
         const supportedFulfillment=/(?:^|[\s,，/])(?:FBO|FBS|rFBS)(?:$|[\s,，/])/i.test(fulfillment);
         const strictPanelReady=realValue(monthly)&&/\d/.test(monthly)&&supportedFulfillment&&!loading;
         const descendants=[];const visit=node=>{for(const child of node?.children||[]){descendants.push(child);visit(child)}};visit(card);
-        const exactRows=descendants.filter(node=>visible(node)&&/^选品标签\s*[:：]\s*符合要求$/.test(textOf(node).replace(/\s+/g,' ').trim()));
+        const matchingRows=descendants.filter(node=>visible(node)&&/^选品标签\s*[:：]\s*符合要求$/.test(textOf(node).replace(/\s+/g,' ').trim()));
+        // A wrapper and its child can both expose the same rendered row.
+        // Count the deepest matching nodes, not their redundant containers.
+        const exactRows=matchingRows.filter(row=>!matchingRows.some(other=>row!==other&&row.contains?.(other)));
         const exactBadge=exactRows.some(row=>{
           for(let panel=row.parentElement;panel&&panel!==card;panel=panel.parentElement){
             if(!visible(panel))return false;
@@ -352,11 +355,13 @@
           }
           return false;
         });
-        const legacyRows=descendants.filter(node=>visible(node)&&/^符合要求$/.test(textOf(node).trim())&&!/^选品标签/.test(textOf(node).trim()));
-        const legacyBadge=legacyExplicitSku&&legacyRows.some(row=>{
-          for(let parent=row.parentElement;parent&&parent!==card;parent=parent.parentElement)if(String(parent.tagName||'').toUpperCase()==='A')return false;
+        const outsideProductAnchor=row=>{
+          for(let parent=row;parent&&parent!==card;parent=parent.parentElement)if(String(parent.tagName||'').toUpperCase()==='A')return false;
           return true;
-        });
+        };
+        const standaloneRows=descendants.filter(node=>visible(node)&&/^符合要求$/.test(textOf(node).trim())&&outsideProductAnchor(node));
+        const legacyRows=exactRows.length?exactRows.filter(outsideProductAnchor):standaloneRows.filter(row=>!standaloneRows.some(other=>row!==other&&row.contains?.(other)));
+        const legacyBadge=legacyExplicitSku&&legacyRows.length===1;
         const qualified=exactBadge||Boolean(legacyBadge);
         const monthlySettled=(realValue(monthly)&&/\d/.test(monthly))||terminalEmptyValue(monthly);
         const fulfillmentSettled=supportedFulfillment||terminalEmptyValue(fulfillment);
@@ -374,17 +379,26 @@
       const link = globalScope.OzonStoreScannerCore?.canonicalProductLink(anchor.href) || '',sku=productSku(link);
       if(!sku)continue;
       discovered.add(sku);
+      let cardShell;
       if(!viewportSkus.has(sku)||!waitViewportSkus.has(sku)){
-        const cardShell=findCardShell(anchor,sku);
+        cardShell=findCardShell(anchor,sku);
         const cardRect=cardViewportRect(anchor,cardShell);
         if(inFullViewport(cardRect))viewportSkus.add(sku);
         if(inWaitViewport(cardRect))waitViewportSkus.add(sku);
       }
-      if(skipSkus&&skipSkus.has(sku)){observed.add(sku);continue;}
+      const previouslyObserved=skipSkus?.has(sku);
+      if(previouslyObserved){
+        if(settledPositiveSkus?.has(sku)){observed.add(sku);continue;}
+        // A previous no-label decision (including legacy checkpoints) is not
+        // authoritative once the same card displays a positive badge.
+        cardShell ||= findCardShell(anchor,sku);
+        if(!/符合要求/.test(textOf(cardShell))){observed.add(sku);continue;}
+      }
       if(seenCardSkus.has(sku))continue;
       decide(sku,'erp_pending');
-      const scoped=findCard(anchor,sku);if(!scoped){if(!observed.has(sku))pending.add(sku);continue;}
+      const scoped=findCard(anchor,sku);if(!scoped){if(previouslyObserved){observed.add(sku);continue;}if(!observed.has(sku))pending.add(sku);continue;}
       const {card,raw,panelReady,qualified}=scoped;
+      if(previouslyObserved&&!qualified){observed.add(sku);continue;}
       const parsed = parseCardWithCache(card, raw, qualified);
       if (!parsed || !/\/product\//.test(link)) {if(!observed.has(sku))pending.add(sku);continue;}
       const linkSku = new URL(link, globalScope.location?.href).pathname.match(/^\/product\/(?:[^/]+-)?(\d+)\/?$/)?.[1];
@@ -394,7 +408,10 @@
       if(!panelReady){if(!observed.has(sku))pending.add(sku);continue;}
       erpReady.add(sku);
       const name = [anchor,...(card.querySelectorAll?.('a[href*="/product/"]')||[])].filter(a=>productSku(a.href)===sku).map(a=>(textOf(a)||a.getAttribute?.('aria-label')||'').replace(/\s+/g,' ').trim()).filter(Boolean).sort((a,b)=>b.length-a.length)[0]||'';
-      if(!parsed.qualified){decide(sku,'no_label');observed.add(sku);pending.delete(sku);continue;}
+      if(!parsed.qualified){
+        if(knownLabelSkus?.has(sku)){decide(sku,'data_pending');pending.add(sku);continue;}
+        decide(sku,'no_label');observed.add(sku);pending.delete(sku);continue;
+      }
       decide(sku,'data_pending');
       if (!name) { pending.add(sku); continue; }
       const rawRiskText = `${parsed.category}\n${name}\n${raw}`;
@@ -439,7 +456,7 @@
     const href = links.map((a) => core.paginationUrl?.(a.href, categoryUrl)).find(url=>url&&Number(new URL(url).searchParams.get('page'))===page+1);
     return href || '';
   }
-  function createReader(doc, core) { return { read: (url, options, list=pickList(doc), skipSkus=null) => readCards(list, core, url, options, skipSkus), next: (url) => pagination(doc, core, url), pickList: () => pickList(doc) }; }
+  function createReader(doc, core) { return { read: (url, options, list=pickList(doc), skipSkus=null, settledPositiveSkus=null, knownLabelSkus=null) => readCards(list, core, url, options, skipSkus, settledPositiveSkus, knownLabelSkus), next: (url) => pagination(doc, core, url), pickList: () => pickList(doc) }; }
   globalScope.OzonCategoryScanner = Object.freeze({ createReader, readCards, pickList, confirmPagePrice, confirmRubPrice, detectCurrencyMismatch, detectNonRubCurrency, pruneScrolledCards, MAX_SAMPLES, MAX_SCROLLS, PROACTIVE_NEXT_PAGE_SCROLLS, PROACTIVE_NEXT_PAGE_SKUS, FORCE_NEXT_PAGE_SCROLLS, REVISIT_MAX_SCROLLS, FORCE_NEXT_PAGE_SKUS, SYNTHETIC_NEXT_PAGE_SKUS, SYNTHETIC_CATCHUP_PAGE_SKUS, SYNTHETIC_MIN_NORMAL_SCROLLS, FAST_SKIP_SETTLE_MS, FAST_SKIP_SCROLL_RATIO, NORMAL_SCROLL_RATIO, VIEWPORT_POLL_MS, VIEWPORT_ERP_MAX_WAIT_MS, WHOLE_VIEWPORT_ERP_PAUSE_MS, BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS, STALE_NO_NEW_SKU_MS });
 
   const core = globalScope.OzonCategoryCore;
@@ -655,6 +672,7 @@
     const url = core.exactPageUrl(globalScope.location.href);
     const isSyntheticPage = msg.syntheticPage === true;
     const reader = createReader(globalScope.document, core), sent=new Set(),observed = new Set(msg.observedSkus||[]),pending=new Set(msg.pendingSkus||[]);
+    const settledPositiveSkus=new Set(msg.settledPositiveSkus||[]), knownLabelSkus=new Set(msg.knownLabelSkus||[]);
     if (!core.samePage(globalScope.location.href, baseUrl) || !url || url!==msg.categoryUrl) {
       if (isSyntheticPage && core.samePage(globalScope.location.href, baseUrl) && url) {
         const expectedPage = Number(new URL(msg.categoryUrl).searchParams.get('page') || 1);
@@ -702,7 +720,7 @@
         await wait(pageHidden?BACKGROUND_RETRY_MS:LIST_WAIT_MS);sample--;continue;
       }
       ambiguousPolls=0;
-      const result=reader.read(url,msg.options||{},list,observed);
+      const result=reader.read(url,msg.options||{},list,observed,settledPositiveSkus,knownLabelSkus);
       const endMarker = list?.querySelector?.('[data-testid*="no-more"], [data-testid="end-of-list"], [data-testid="catalog-list-end"]');
       if(!list||(!result.available&&!visible(endMarker))){
         if(noListPolls>=LIST_WAIT_POLLS&&!pageHidden)return done(msg,false,'catalog_list_unavailable','','',[...pending]);
@@ -712,6 +730,9 @@
         await wait(pageHidden?BACKGROUND_SETTLE_MS:LIST_WAIT_MS);sample--;continue;
       }
       noListPolls = 0;
+      for(const sku of result.labelHitSkus)knownLabelSkus.add(sku);
+      const reopenedSkus=result.pendingSkus.filter(sku=>observed.has(sku)&&knownLabelSkus.has(sku)&&!settledPositiveSkus.has(sku));
+      for(const sku of reopenedSkus){observed.delete(sku);sentObserved.delete(sku);tabFreshObservedSkus.delete(sku);tabViewportObservedSkus.delete(sku);}
       const newObserved=result.observedSkus.some(sku=>!observed.has(sku));
       for(const sku of result.pendingSkus)if(!observed.has(sku))pending.add(sku);
       for(const sku of result.observedSkus){
@@ -763,12 +784,12 @@
           if(remaining.length>0){waitingForViewportErp=true;activePendingCount=remaining.length;}
         }
       }else{wholeViewportWaitSince=0;viewportSawErpReady=false;viewportWaitSinceBySku.clear();}
-      const hasDelta=products.length>0||deltaObserved.length>0||deltaDiscover.length>0||deltaErpReady.length>0||deltaLabelHit.length>0||Object.keys(deltaDecisions).length>0;
+      const hasDelta=products.length>0||reopenedSkus.length>0||deltaObserved.length>0||deltaDiscover.length>0||deltaErpReady.length>0||deltaLabelHit.length>0||Object.keys(deltaDecisions).length>0;
       const shouldSendSample=!waitingForViewportErp||lastSampleSentAt===0||hasDelta||(Date.now()-lastSampleSentAt>=2500);
       const categoryName=textOf(globalScope.document.querySelector?.('h1')).slice(0,120);
       let ack=lastAck||{ok:true,hud:hudState||{}};
       if(shouldSendSample){
-        ack = await new Promise((resolve) => globalScope.chrome.runtime.sendMessage({ type: 'categorySample', batchId: msg.batchId, attemptId: msg.attemptId, categoryUrl: url,categoryName,products,observedSkus: deltaObserved,discoverSkus:deltaDiscover,erpReadySkus:deltaErpReady,labelHitSkus:deltaLabelHit,pendingSkus:[...pending],pendingCount:pending.size,skuDecisions:deltaDecisions,compactAck:true,...(rubRange?{pagePriceConfirmed}:{}),...pageState() }, (response) => resolve(response || {})));
+        ack = await new Promise((resolve) => globalScope.chrome.runtime.sendMessage({ type: 'categorySample', batchId: msg.batchId, attemptId: msg.attemptId, categoryUrl: url,categoryName,products,observedSkus: deltaObserved,reopenedSkus,discoverSkus:deltaDiscover,erpReadySkus:deltaErpReady,labelHitSkus:deltaLabelHit,pendingSkus:[...pending],pendingCount:pending.size,skuDecisions:deltaDecisions,compactAck:true,...(rubRange?{pagePriceConfirmed}:{}),...pageState() }, (response) => resolve(response || {})));
         if(activeRun!==run)return;
         if (ack.ok !== true) return done(msg, false, 'sample_not_persisted','','',[...pending]);
         if(ack.stop===true||ack.stopped===true||activeRun!==run)return;
@@ -781,6 +802,7 @@
         for(const s of deltaErpReady)sentErpReady.add(s);
         for(const s of deltaLabelHit)sentLabelHit.add(s);
         for(const [s,o] of Object.entries(deltaDecisions))sentDecisions.set(s,o);
+        for(const [s,o] of Object.entries(deltaDecisions))if(['eligible','price_outside','transport_blocked'].includes(o))settledPositiveSkus.add(s);
         pageNewObserved+=deltaObserved.length;
         if(pageHidden&&result.available){if(newObserved)zeroNewObserved=0;else zeroNewObserved++;}
       }
@@ -803,7 +825,9 @@
         }
         await wait(pageHidden?BACKGROUND_SETTLE_MS:VIEWPORT_POLL_MS);sample--;continue;
       }
-      pruneScrolledCards(list, observed, pending);
+      // Negative decisions are revisitable while the page is alive. Do not
+      // hide their DOM before late ERP badges have a chance to materialize.
+      pruneScrolledCards(list, settledPositiveSkus, pending);
       const height = globalScope.document.documentElement?.scrollHeight || 0;
       const atBottom = globalScope.innerHeight + globalScope.scrollY >= height - 8;
       if (atBottom && height === lastHeight) { stable++; bottomStable++;if(!bottomSince)bottomSince=Date.now(); } else { stable = 0; bottomStable = 0;bottomSince=0; }

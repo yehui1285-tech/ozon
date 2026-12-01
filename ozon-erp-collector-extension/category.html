@@ -244,6 +244,12 @@
               <select id="diagnosticHistory" class="tool-select" aria-label="选择诊断批次"><option value="">当前批次</option></select>
               <button id="exportDiagnostic" class="compact" type="button">导出运行诊断</button>
             </div>
+            <div class="tool-row">
+              <label class="tool-label" for="diagnosticSku">按 SKU 查询</label>
+              <input id="diagnosticSku" class="tool-select" inputmode="numeric" maxlength="24" placeholder="输入商品 SKU" aria-label="查询所选批次中的 SKU 诊断原因">
+              <button id="lookupDiagnosticSku" class="compact" type="button">查询 SKU</button>
+              <span id="diagnosticSkuResult" role="status" aria-live="polite"></span>
+            </div>
           </div>
         </details>
       </div>
