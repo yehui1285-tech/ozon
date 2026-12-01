@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.6.97',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.6.98',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -447,32 +447,38 @@ const compactRes = await runner.handle({ type: 'categorySample', batchId: batch.
 assert.equal(compactRes.ok, true);
 assert.equal('batch' in compactRes, false, 'compactAck must omit batch object');
 
-// Pagination recycles into a fresh tab in the same window and removes the old tab safely.
+// V1.80: Pagination creates new page in background and defers closing old tab until new page reports products or site prompt.
 const recycledPage2 = filtered + '&page=2';
 await runner.handle({ type: 'categoryPageDone', batchId: batch.id, attemptId: batch.attemptId, categoryUrl: filtered, nextUrl: recycledPage2, reason: 'next_page_available', complete: false }, { tab: { id: firstPageTabId, url: filtered } });
 batch = (await runner.handle({ type: 'categoryGet' })).batch;
 const page2TabId = batch.tabId;
 assert.notEqual(page2TabId, firstPageTabId, 'pagination creates a fresh tab to release memory');
-assert.equal(created.some(t => t.id === firstPageTabId), false, 'old pagination tab is removed');
+assert.equal(created.some(t => t.id === firstPageTabId), true, 'old pagination tab stays open until new page renders');
+assert.equal(batch.retiringTabId, firstPageTabId);
 assert.equal(created.find(t => t.id === page2TabId).windowId, firstPageWindowId, 'recycled tab stays in the same task window');
 assert.equal(created.find(t => t.id === page2TabId).autoDiscardable, false);
+await runner.handle({ type: 'categorySample', batchId: batch.id, attemptId: batch.attemptId, categoryUrl: recycledPage2, observedSkus: ['5002'], products: [], pagePriceConfirmed: true, compactAck: true }, { tab: { id: page2TabId, url: recycledPage2 } });
+assert.equal(created.some(t => t.id === firstPageTabId), false, 'old pagination tab closes cleanly once new page reports first sample');
 await runner.onRemoved(firstPageTabId);
 assert.equal((await runner.handle({ type: 'categoryGet' })).batch.status, 'running', 'late close event of recycled tab must not pause batch');
 
-// Switching categories also recycles into a fresh tab cleanly.
+// Switching categories also recycles into a fresh tab and closes previous tab once new category starts sampling.
 const activeTabBeforeSwitch = created.find(t => t.id === page2TabId);
 activeTabBeforeSwitch.active = true; windowFocused = true;
 await runner.handle({ type: 'categoryPageDone', batchId: batch.id, attemptId: batch.attemptId, categoryUrl: recycledPage2, pageHidden: false, complete: true, reason: 'visible_catalog_end' }, { tab: { id: page2TabId, url: recycledPage2 } });
 batch = (await runner.handle({ type: 'categoryGet' })).batch;
 assert.equal(batch.currentIndex, 1);
 assert.notEqual(batch.tabId, page2TabId, 'category switch creates a fresh tab');
-assert.equal(created.some(t => t.id === page2TabId), false, 'previous category tab is closed');
+assert.equal(created.some(t => t.id === page2TabId), true, 'previous category tab stays visible while new category tab loads in background');
+assert.equal(created.find(t => t.id === batch.tabId).active, false);
 windowFocused = false;
 
 // OOM crash auto-recovery: twice-failed executeScript triggers fresh replacement tab and preserves progress.
 const cat2TabId = batch.tabId;
 const cat2Product = { sku: '88001', name: 'P', link: 'https://www.ozon.ru/product/p-88001/', price: '50', qualified: true, shippingRisk: { type: 'clear' } };
 await runner.handle({ type: 'categorySample', batchId: batch.id, attemptId: batch.attemptId, categoryUrl: filteredNormal, observedSkus: ['88001'], products: [cat2Product], pagePriceConfirmed: true }, { tab: { id: cat2TabId, url: filteredNormal } });
+assert.equal(created.some(t => t.id === page2TabId), false, 'previous category tab is closed once new category sends first sample');
+assert.equal(created.find(t => t.id === cat2TabId).active, true, 'new category tab is activated when replacing an active old tab');
 tickMode = 'missing'; scriptFail = true;
 const makeStale = () => {
   data.ozonCategoryBatchV1.lastProgressAt = new Date(clock - 181000).toISOString();
@@ -950,7 +956,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.6.97');
+assert.equal(hudSample.hud.version, '0.6.98');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);
@@ -1205,6 +1211,36 @@ assert.equal(batch.stores[0].status, 'completed', 'synthetic tail bounce back to
 assert.equal(batch.stores[0].exhausted, true);
 assert.equal(batch.currentIndex, 1, 'advances to next queued category after synthetic tail bounce');
 assert.ok(batch.diagnosticEvents.some(e => e.type === 'synthetic_page_end'));
+
+// V1.80-2: catalog_list_unavailable pauses cleanly with clear retry message; manual-verification on deferred tab activates it and closes retiring tab.
+await runner.handle({ type: 'categoryStop' });
+batch = (await runner.handle({ type: 'categoryStart', urls: [synUrl1], targetCount: 10, confirmArchiveOverflow: true })).batch;
+const oldTabBeforeListFail = created.find(t => t.id === batch.tabId);
+oldTabBeforeListFail.active = true;
+await runner.handle({
+  type: 'categoryPageDone',
+  batchId: batch.id,
+  attemptId: batch.attemptId,
+  categoryUrl: batch.stores[0].pageUrl,
+  complete: false,
+  reason: 'next_page_available',
+  nextUrl: `${synUrl1}&page=2`,
+  syntheticPagination: true
+}, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
+batch = (await runner.handle({ type: 'categoryGet' })).batch;
+assert.equal(created.some(t => t.id === oldTabBeforeListFail.id), true);
+const pausedListMissing = await runner.handle({
+  type: 'categoryPageDone',
+  batchId: batch.id,
+  attemptId: batch.attemptId,
+  categoryUrl: batch.stores[0].pageUrl,
+  complete: false,
+  reason: 'catalog_list_unavailable'
+}, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
+assert.equal(pausedListMissing.batch.status, 'paused');
+assert.match(pausedListMissing.batch.message, /商品列表未加载，点继续重试/);
+assert.equal(created.some(t => t.id === oldTabBeforeListFail.id), false, 'retiring tab closes once new page reports explicit error/prompt');
+assert.equal(created.find(t => t.id === pausedListMissing.batch.tabId).active, true, 'prompt tab is activated for user');
 
 windowFocused = false;
 console.log("category background runner tests passed");

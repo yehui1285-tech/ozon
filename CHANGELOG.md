@@ -1,5 +1,24 @@
 # CHANGELOG.md - Ozon 项目续接记录
 
+## 2026-12-01 - V1.80 / 0.6.98 修复底部半露卡死锁与按 SKU 保留等待时间、删除新页 8 秒误判到底并实现先出列表后关旧页（双版 `0.6.98` 已构建，工作台 `V1.80` 本地提交待部署）
+
+- 变更背景与目标：
+  - 基于用户实测 `v0.6.97` 反馈（页面卡住、轻滚一下后快滑不等毛子 ERP、连续白屏）及对应诊断日志（`china-category:8608` 55 件切 `&page=2` 后因 8 秒无列表误判到底并连续切换标签页触发安全验证）与 Codex 审查补充的三项条件实施双线修复。
+- 关键改动（工作台 `V1.80` + 扩展 + 独立分享版 `0.6.98`）：
+  - `ozon-erp-collector-extension/category-scanner.js`：
+    - `readCards` 基于整张卡片容器边界划分全视口 `viewportSkus`（拦 `fastSkip`）与阅读等待区 `waitViewportSkus`（`bottom > 40 && top < 0.78h`），同时支持顶部滚出而 ERP 面板仍可见的卡片及底部半露卡片先滚入再等；`viewportWaitSinceBySku` 按 SKU 保留等待时间，轻滚不重置；同屏已有就绪或已查商品时不再误触发 45s 整屏停等。
+    - 删除 `isSyntheticPage && noListPolls >= 8 → visible_catalog_end` 分支，前台等待满 30 秒无列表时保留进度并暂停提示 `商品列表未加载，点继续重试`；合成页重复到底要求同时满足稳定触底（`confirmedBottom && stable >= 5`）及连续采样无相对 `previousPageSkus` 新增。
+    - 合成翻页条件改为本页实查新增 `tabFreshObservedSkus >= 72`（`SYNTHETIC_NEXT_PAGE_SKUS = 72`，排除屏外预挂载和历史跳过）且 `normalScrolls >= 8`（`SYNTHETIC_MIN_NORMAL_SCROLLS = 8`），并同步调整回传 `pageDiscoveredSkus` 口径。
+  - `ozon-erp-collector-extension/category-background.js`：新增 `retireOldTab` 与 `replaceTaskTab(..., { deferCloseOld: true })`，正常翻页、切类目、原页回查均先后台建新页，待新页首次回传真实列表（`categorySample`）或明确提示后再切前景并关闭旧页（含二次等待自动切前台与 `onRemoved` 清理，防白闪与孤儿标签页）。
+  - 版本与测试：`0.6.97 → 0.6.98` / `V1.79 → V1.80`；`tools/test-category-scanner.mjs` 与 `tools/test-category-background.mjs` 完整覆盖上述两项重点验收场景。
+- 验证结果：
+  - `powershell -ExecutionPolicy Bypass -File tools\build-release.ps1`、`git checkout -- local-crop-tool.zip`、`node tools/test-1688-extension.mjs`、`node tools/test-pinduoduo-agent.mjs` 全部通过；独立分享版生成 `41` 个文件并验证包含 `retireOldTab`、`viewportWaitSinceBySku` 与 `SYNTHETIC_NEXT_PAGE_SKUS = 72`。
+  - 工作台 `f34a751`：`sync-workbench-core.mjs --check`、`npm run check:ozon-shared`、`npx tsc --noEmit`、`node scripts/check-release-version.mjs 972de72e91a1046479a46d129bc401066cf60315`（`V1.79 → V1.80`）、`node --test tests/*.test.mjs`（`276` 通过 / `0` 失败）、`npm.cmd run build` 全部通过；无新增 D1 迁移。
+  - 双版扩展 ZIP SHA-256：
+    - `ozon-erp-collector-extension.zip`（与工作台 `lib/ozon/extension-zip.txt` 一致）：`89CC35ED935328E3C6BF7CB34F3F96BD58B9CBD551C5A8C86339A51A6D1C465E`
+    - `ozon-standalone-extension.zip`：`6A35C29BB70F6DCA5964CDDA4D639B03C60B113C31CA04E6986440150D3DFD41`
+  - 回滚备份：`_备份_20261201_v180_card_viewport_wait_and_deferred_tab_swap_before`（轮换移除最旧非保护备份 `_备份_20261128_v176_before`，常规 `_备份_*` 保持 5 个）。
+
 ## 2026-11-30 - V1.79 / 0.6.97 修复悬浮窗主按钮悬停白字融底、缩短合成切页步长（54 件）并修复续扫历史类目误判到底（工作台已上线）
 
 - 变更背景与目标：

@@ -450,17 +450,40 @@
   async function stopScanner(batch) {
     if (batch?.tabId) await bounded(chrome.tabs.sendMessage(batch.tabId, { type: "categoryScanStop", batchId: batch.id, attemptId: batch.attemptId, hud: hudSummary(batch) })).catch(() => null);
   }
-  async function replaceTaskTab(batch, targetUrl, oldTab = null) {
+  async function retireOldTab(batch, options = {}) {
+    const oldId = batch?.retiringTabId;
+    if (!Number.isInteger(oldId)) return;
+    const shouldActivate = options.activateNew === true && batch.retiringTabWasActive === true;
+    delete batch.retiringTabId;
+    delete batch.retiringTabWasActive;
+    delete batch.retiringWaitCount;
+    if (shouldActivate && Number.isInteger(batch.tabId) && batch.tabId !== oldId) {
+      await chrome.tabs.update(batch.tabId, { active: true }).catch(() => null);
+    }
+    if (oldId !== batch.tabId) {
+      await releaseFocusExperiment(oldId);
+      await releaseTab(oldId);
+      await chrome.tabs.remove(oldId).catch(() => null);
+    }
+  }
+  async function replaceTaskTab(batch, targetUrl, oldTab = null, options = {}) {
+    await retireOldTab(batch, { activateNew: false });
     const oldTabId = oldTab?.id ?? batch.tabId;
+    const deferCloseOld = options.deferCloseOld === true && oldTab && Number.isInteger(oldTab.windowId) && Number.isInteger(oldTabId);
     let fresh = null;
     if (oldTab && Number.isInteger(oldTab.windowId)) {
-      fresh = await chrome.tabs.create({ windowId: oldTab.windowId, url: targetUrl, active: oldTab.active === true }).catch(() => null);
+      fresh = await chrome.tabs.create({ windowId: oldTab.windowId, url: targetUrl, active: deferCloseOld ? false : oldTab.active === true }).catch(() => null);
     }
     if (!fresh) fresh = await createTaskWindow(targetUrl);
     batch.tabId = fresh.id;
+    if (deferCloseOld && fresh.id !== oldTabId) {
+      batch.retiringTabId = oldTabId;
+      batch.retiringTabWasActive = oldTab.active === true;
+      batch.retiringWaitCount = 0;
+    }
     await protectTab(fresh.id);
     await save(batch);
-    if (Number.isInteger(oldTabId) && oldTabId !== fresh.id) {
+    if (!deferCloseOld && Number.isInteger(oldTabId) && oldTabId !== fresh.id) {
       await releaseFocusExperiment(oldTabId);
       await releaseTab(oldTabId);
       await chrome.tabs.remove(oldTabId).catch(() => null);
@@ -515,7 +538,7 @@
       if (tab && (pageMatches(actual, previous) || ((resumingSwitch || allowFreshWindow) && pageMatches(actual, next)))) {
         await stopScanner(batch);
         if (!pageMatches(actual, next)) {
-          await replaceTaskTab(batch, pageUrl(next), tab);
+          await replaceTaskTab(batch, pageUrl(next), tab, { deferCloseOld: true });
           diagnosticEvent(batch, 'tab_recycled', `切换类目重建标签页释放内存: ${next.sellerKey}`);
         }
       } else if (allowFreshWindow) {
@@ -563,7 +586,7 @@
     await stopScanner(batch);
     batch.attemptId = uuid(); batch.watchdogSince = now(); batch.recoveryAttempts = 0; batch.noResponseCount = 0;
     delete task.waitSince; delete task.waitReason;
-    const fresh = await replaceTaskTab(batch, revisit.url, oldTab);
+    const fresh = await replaceTaskTab(batch, revisit.url, oldTab, { deferCloseOld: true });
     await enableFocusExperiment(batch);
     await save(batch);
     const liveTab = await chrome.tabs.get(fresh.id).catch(() => null);
@@ -573,6 +596,7 @@
     return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
   }
   async function completeCatalogEnd(batch, task) {
+    if (Number.isInteger(batch.retiringTabId)) await retireOldTab(batch, { activateNew: true });
     const revisit = nextPendingRevisitPage(task);
     if (revisit) return beginPendingPageRevisit(batch, task, revisit);
     const unresolved = allPendingSkus(task);
@@ -602,6 +626,7 @@
         ? `本批类目已扫描完成（有 ${unresolved} 件 ERP 未就绪，详见类目结果与诊断）`
         : '本批类目已扫描完成';
     }
+    await retireOldTab(batch, { activateNew: false });
     await stopScanner(batch);
     await save(batch);
     await notifyHud(batch);
@@ -930,6 +955,7 @@
         case "categoryPause":
         case "categoryStop": {
           if (!batch) return { ok: true, batch: null };
+          await retireOldTab(batch, { activateNew: false });
           await stopScanner(batch);
           const active = currentStore(batch);
           if (active) { delete active.syntheticPage; delete active.lastPageDiscoveredSkus; }
@@ -974,6 +1000,7 @@
         }
         case "categoryResume":
           if (!batch || batch.status !== "paused") throw Error("没有可继续的暂停类目批次");
+          await retireOldTab(batch, { activateNew: false });
           diagnosticEvent(batch,'resume');
           if (typeof m.backgroundExperiment==='boolean') batch.backgroundExperiment=m.backgroundExperiment;
           if (finishAtTarget(batch)) { await save(batch); await notifyHud(batch); return {ok:true,batch:clone(batch),hud:hudSummary(batch)}; }
@@ -1022,6 +1049,7 @@
             await switchTask(batch,index,true);
             return {ok:true,batch:clone(batch)};
           }
+          await retireOldTab(batch, { activateNew: false });
           await stopScanner(batch);
           if (!runnableTask(task)) throw Error('该类目当前不能跳过或移出');
           task.status='skipped'; task.skipReason=m.type==='categoryTaskRemove'?'已移出本批':'手动跳过';
@@ -1037,6 +1065,7 @@
         case "categorySample": {
           const task = assertActive(batch, m, sender);
           if (batch.status !== "running") throw Error("类目批次当前未运行");
+          if (Number.isInteger(batch.retiringTabId)) await retireOldTab(batch, { activateNew: true });
           const activeRange = pagePriceRangeOf(batch.options);
           if(activeRange){
             if(m.pagePriceConfirmed!==true)throw Error(activeRange.currency==='CNY'?'未确认 Ozon 页面人民币价格区间':'未确认 Ozon 页面卢布价格区间');
@@ -1138,6 +1167,10 @@
         case "categoryWait": {
           const task = assertActive(batch,m,sender);
           if(batch.status!=='running') throw Error('类目批次当前未运行');
+          if(Number.isInteger(batch.retiringTabId)&&['catalog_loading','price_filter_loading'].includes(m.reason)){
+            batch.retiringWaitCount=(Number(batch.retiringWaitCount)||0)+1;
+            if(batch.retiringWaitCount>=2)await retireOldTab(batch,{activateNew:true});
+          }
           const known = Object.hasOwn(waitLabels,m.reason);
           if(m.reason==='price_filter_loading'&&hasPagePrice(batch.options))task.pagePriceStatus='pending';
           if(batch.recentWaitReason!==m.reason)diagnosticEvent(batch,'explicit_wait',known?waitLabels[m.reason]:'等待页面状态');
@@ -1168,7 +1201,7 @@
             const oldPageUrl=pageUrl(task);
             const preservedCount=Number(task.pendingByPage?.[oldPageUrl]?.skus?.length||0);
             const oldTab=batch.tabId==null?null:await chrome.tabs.get(batch.tabId).catch(()=>null);
-            task.visitedPages.push(oldPageUrl); task.pageUrl = nextUrl;if(hasPagePrice(batch.options))task.pagePriceStatus='pending';delete task.revisitingPendingPage;delete task.lastRecycleErpReadyCount;task.zeroGainRecycleCount=0;task.syntheticPage=m.syntheticPagination===true;if(m.syntheticPagination===true){task.lastPageDiscoveredSkus=Array.isArray(m.pageDiscoveredSkus)?m.pageDiscoveredSkus.filter(s=>/^\d{1,24}$/.test(String(s))).slice(0,120):[];}else delete task.lastPageDiscoveredSkus;syncPendingByPage(task,null,null);task.crashRecoveryCount=0;task.memoryRecycleCount=0;batch.noResponseCount=0;delete task.waitSince;delete task.waitReason; if(preservedCount>0)diagnosticEvent(batch,'pending_preserved_on_paginate',`保留上一页 ${preservedCount} 件待复查 SKU`); phase(batch,'waiting',preservedCount>0?`已保留上一页 ${preservedCount} 件待复查 SKU，继续扫描下一页`:'继续扫描下一页'); await stopScanner(batch); diagnosticEvent(batch,'tab_recycled',m.syntheticPagination===true?'无限流主动切下一页释放内存':'翻页重建标签页释放内存'); batch.attemptId=uuid();batch.watchdogSince=now();batch.recoveryAttempts=0;const fresh=await replaceTaskTab(batch,nextUrl,oldTab);await enableFocusExperiment(batch);await save(batch);
+            task.visitedPages.push(oldPageUrl); task.pageUrl = nextUrl;if(hasPagePrice(batch.options))task.pagePriceStatus='pending';delete task.revisitingPendingPage;delete task.lastRecycleErpReadyCount;task.zeroGainRecycleCount=0;task.syntheticPage=m.syntheticPagination===true;if(m.syntheticPagination===true){task.lastPageDiscoveredSkus=Array.isArray(m.pageDiscoveredSkus)?m.pageDiscoveredSkus.filter(s=>/^\d{1,24}$/.test(String(s))).slice(0,120):[];}else delete task.lastPageDiscoveredSkus;syncPendingByPage(task,null,null);task.crashRecoveryCount=0;task.memoryRecycleCount=0;batch.noResponseCount=0;delete task.waitSince;delete task.waitReason; if(preservedCount>0)diagnosticEvent(batch,'pending_preserved_on_paginate',`保留上一页 ${preservedCount} 件待复查 SKU`); phase(batch,'waiting',preservedCount>0?`已保留上一页 ${preservedCount} 件待复查 SKU，继续扫描下一页`:'继续扫描下一页'); await stopScanner(batch); diagnosticEvent(batch,'tab_recycled',m.syntheticPagination===true?'无限流主动切下一页释放内存':'翻页重建标签页释放内存'); batch.attemptId=uuid();batch.watchdogSince=now();batch.recoveryAttempts=0;const fresh=await replaceTaskTab(batch,nextUrl,oldTab,{deferCloseOld:true});await enableFocusExperiment(batch);await save(batch);
             const liveTab=await chrome.tabs.get(fresh.id).catch(()=>null);
             if(liveTab?.status==='complete'&&pageMatches(liveTab.url,task)&&!liveTab.pendingUrl&&!liveTab.frozen&&!liveTab.discarded){
               try{await startScanner(batch,task);}catch{await waitStatus(batch,'新采集页等待读取器响应，正在自动检查。');}
@@ -1244,11 +1277,11 @@
           }
           if (m.complete === true && m.reason === "visible_catalog_end" && !effectivelyHidden) {
             return completeCatalogEnd(batch, task);
-          } else { await stopScanner(batch);delete task.waitSince;delete task.waitReason;task.status = "partial";batch.status = "paused";const verificationWhy={http_denied:'检测到站点访问受限（HTTP 状态提示），需人工检查',access_restricted:'检测到站点访问受限，需人工检查',security_prompt:'检测到站点安全验证，需人工完成',login_required:'页面要求登录，请在采集页人工处理'};
+          } else { await retireOldTab(batch, { activateNew: true }); await stopScanner(batch);delete task.waitSince;delete task.waitReason;task.status = "partial";batch.status = "paused";const verificationWhy={http_denied:'检测到站点访问受限（HTTP 状态提示），需人工检查',access_restricted:'检测到站点访问受限，需人工检查',security_prompt:'检测到站点安全验证，需人工完成',login_required:'页面要求登录，请在采集页人工处理'};
             const activeRange=pagePriceRangeOf(batch.options);
             const expectedCurrency=activeRange?.currency==='CNY'?'人民币（¥）':'卢布（₽）';
             if(activeRange&&['price_filter_unconfirmed','price_currency_mismatch','next_page_available'].includes(m.reason))task.pagePriceStatus='unconfirmed';
-            const why=(m.reason==='manual-verification'&&Object.hasOwn(verificationWhy,m.verificationDetail)?verificationWhy[m.verificationDetail]:null)||{"manual-verification":"需人工完成站点验证或登录","catalog_list_unavailable":"未识别唯一主商品列表","scan_bound_reached":"达到单页扫描上限（非完成）","pending_cards":"仍有商品字段待复查","erp_not_loading":"毛子 ERP 持续未加载出卡片（可能限流或未登录）","reader_error":"页面读取失败","sample_not_persisted":"未确认数据已保存","price_filter_unconfirmed":`未确认 Ozon 页面${expectedCurrency}价格区间，未读取本页商品`,"price_currency_mismatch":`当前 Ozon 页面货币不是${expectedCurrency}，与「价格筛选区间」不匹配；请切换 Ozon 网页货币，或修改/清空上方「价格筛选区间」后用绿色「下一轮续扫」继续`,"next_page_available":"下一页未保留已确认的类目和价格条件"}[m.reason]||"未确认扫描完成";task.note=why;batch.message=why+"，已暂停，检查页面后可继续。";diagnosticEvent(batch,m.reason==='manual-verification'?'manual_verification':m.reason==='erp_not_loading'?'erp_not_loading':m.reason==='reader_error'?'reader_failure':'scan_paused',why); }
+            const why=(m.reason==='manual-verification'&&Object.hasOwn(verificationWhy,m.verificationDetail)?verificationWhy[m.verificationDetail]:null)||{"manual-verification":"需人工完成站点验证或登录","catalog_list_unavailable":"商品列表未加载，点继续重试","scan_bound_reached":"达到单页扫描上限（非完成）","pending_cards":"仍有商品字段待复查","erp_not_loading":"毛子 ERP 持续未加载出卡片（可能限流或未登录）","reader_error":"页面读取失败","sample_not_persisted":"未确认数据已保存","price_filter_unconfirmed":`未确认 Ozon 页面${expectedCurrency}价格区间，未读取本页商品`,"price_currency_mismatch":`当前 Ozon 页面货币不是${expectedCurrency}，与「价格筛选区间」不匹配；请切换 Ozon 网页货币，或修改/清空上方「价格筛选区间」后用绿色「下一轮续扫」继续`,"next_page_available":"下一页未保留已确认的类目和价格条件"}[m.reason]||"未确认扫描完成";task.note=why;batch.message=why+"，已暂停，检查页面后可继续。";diagnosticEvent(batch,m.reason==='manual-verification'?'manual_verification':m.reason==='erp_not_loading'?'erp_not_loading':m.reason==='reader_error'?'reader_failure':'scan_paused',why); }
           await save(batch); await notifyHud(batch); return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
         }
         case "categoryAddPool": {
@@ -1286,7 +1319,7 @@
           if(batch?.id===id){
             if(["running","paused"].includes(batch.status))throw Error("运行中或暂停中的类目批次不能删除，请先结束任务");
             if(!finished(batch))throw Error("只能删除已结束的类目批次");
-            await stopScanner(batch);await chrome.storage.local.remove(KEY);batch=null;
+            await retireOldTab(batch, { activateNew: false });await stopScanner(batch);await chrome.storage.local.remove(KEY);batch=null;
           }else{
             const archived=await snapshotHistory(),target=archived.find(x=>x.id===id);
             if(!target)throw Error("找不到要删除的类目历史批次");
@@ -1301,7 +1334,7 @@
           const deletedHistory=archived.length-kept.length;
           if(deletedHistory!==0)await chrome.storage.local.set({[HISTORY_KEY]:kept});
           let deletedCurrent=0;
-          if(emptyFinished(batch)){await stopScanner(batch);await chrome.storage.local.remove(KEY);batch=null;deletedCurrent=1;}
+          if(emptyFinished(batch)){await retireOldTab(batch, { activateNew: false });await stopScanner(batch);await chrome.storage.local.remove(KEY);batch=null;deletedCurrent=1;}
           const deletedCount=deletedHistory+deletedCurrent;
           return {ok:true,batch:clone(batch),history:kept.map(historySummary),deletedCount,message:deletedCount?`已清理 ${deletedCount} 个已结束的 0 候选批次；商品池、SKU 历史和工作台云端数据未改动。`:"没有可清理的已结束 0 候选批次。"};
         }
@@ -1329,7 +1362,7 @@
           }
         }
       }
-      if (!task || !pageMatches(tab?.url || "", task)) { diagnosticEvent(batch,'tab_left_task');batch.status = "paused"; batch.message = navigationMismatch(batch,task); await stopScanner(batch); await save(batch); return; }
+      if (!task || !pageMatches(tab?.url || "", task)) { await retireOldTab(batch, { activateNew: true }); diagnosticEvent(batch,'tab_left_task');batch.status = "paused"; batch.message = navigationMismatch(batch,task); await stopScanner(batch); await save(batch); return; }
       try {
         await protectTab(tabId);
         await enableFocusExperiment(batch);
@@ -1338,7 +1371,7 @@
     });
   }
   async function onRemoved(tabId) {
-    return queue(async () => { const batch = await read(); if (!batch || batch.tabId !== tabId) return; await releaseFocusExperiment(tabId);await releaseTab(tabId);if(batch.status !== "running")return;diagnosticEvent(batch,'tab_closed');batch.status = "paused"; batch.tabId = null; batch.message = "类目任务标签页已关闭，已暂停"; await save(batch); });
+    return queue(async () => { const batch = await read(); if (!batch) return; if (batch.retiringTabId === tabId) { await releaseFocusExperiment(tabId); await releaseTab(tabId); delete batch.retiringTabId; delete batch.retiringTabWasActive; delete batch.retiringWaitCount; await save(batch); return; } if (batch.tabId !== tabId) return; await releaseFocusExperiment(tabId);await releaseTab(tabId);if(batch.status !== "running")return;diagnosticEvent(batch,'tab_closed');batch.status = "paused"; batch.tabId = null; batch.message = "类目任务标签页已关闭，已暂停"; await save(batch); });
   }
   chrome.debugger?.onDetach?.addListener?.((source) => {
     if (source?.tabId !== experimentDebuggerTabId) return;

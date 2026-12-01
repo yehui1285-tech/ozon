@@ -6,7 +6,10 @@
   const FORCE_NEXT_PAGE_SCROLLS = 65;
   const REVISIT_MAX_SCROLLS = FORCE_NEXT_PAGE_SCROLLS + 20;
   const FORCE_NEXT_PAGE_SKUS = 180;
-  const SYNTHETIC_NEXT_PAGE_SKUS = 54;
+  const SYNTHETIC_NEXT_PAGE_SKUS = 72;
+  const SYNTHETIC_MIN_NORMAL_SCROLLS = 8;
+  const WAIT_VIEWPORT_BOTTOM_RATIO = 0.78;
+  const WAIT_VIEWPORT_TOP_MIN_BOTTOM = 40;
   const MEMORY_RECYCLE_RATIO = 0.85;
   const MEMORY_RECYCLE_BYTES = 1800 * 1024 * 1024;
   const FAST_SKIP_SETTLE_MS = 700;
@@ -236,15 +239,30 @@
     return null;
   }
   function readCards(list, core, categoryUrl, options = {}, skipSkus = null) {
-    if (!list) return { products: [], observedSkus: [], discoverSkus:[], erpReadySkus:[], labelHitSkus:[], pendingSkus: [], pendingCount: 0, viewportSkus: [], viewportPendingSkus: [], viewportUnobservedSkus: [], skuDecisions:{}, available: false };
-    const products = [], observed = new Set(), discovered = new Set(), erpReady = new Set(), labelHit = new Set(), pending=new Set(), viewportSkus=new Set(), skuDecisions={}, decisionRank={erp_pending:0,no_label:1,data_pending:2,price_outside:3,transport_blocked:3,eligible:4};
+    if (!list) return { products: [], observedSkus: [], discoverSkus:[], erpReadySkus:[], labelHitSkus:[], pendingSkus: [], pendingCount: 0, viewportSkus: [], viewportPendingSkus: [], viewportUnobservedSkus: [], viewportErpReadySkus: [], viewportObservedSkus: [], skuDecisions:{}, available: false };
+    const products = [], observed = new Set(), discovered = new Set(), erpReady = new Set(), labelHit = new Set(), pending=new Set(), viewportSkus=new Set(), waitViewportSkus=new Set(), skuDecisions={}, decisionRank={erp_pending:0,no_label:1,data_pending:2,price_outside:3,transport_blocked:3,eligible:4};
     const seenCardSkus = new Set();
     const viewportHeight = Number(globalScope.innerHeight) || 800;
-    const inViewport = (el) => {
-      const rect = el?.getBoundingClientRect?.();
-      if (!rect) return true;
-      return rect.bottom > 0 && rect.top < viewportHeight;
+    const waitBottomBound = Math.max(240, viewportHeight * WAIT_VIEWPORT_BOTTOM_RATIO);
+    const findCardShell = (anchor, sku) => {
+      let node = anchor, matched = null;
+      for (let depth = 0; node && node !== list && depth < 11; depth++, node = node.parentElement) {
+        if (!visible(node)) continue;
+        const linkSkus = new Set([...(node.querySelectorAll?.('a[href*="/product/"]') || [])].filter(visible).map(a => productSku(a.href)).filter(Boolean));
+        if (linkSkus.size > 1) break;
+        if (linkSkus.size === 1 && linkSkus.has(sku)) matched = node;
+      }
+      return matched || anchor;
     };
+    const cardViewportRect = (anchor, shell) => {
+      const aRect = anchor?.getBoundingClientRect?.();
+      const sRect = shell && shell !== anchor ? shell.getBoundingClientRect?.() : null;
+      if (!sRect) return aRect;
+      if (!aRect) return sRect;
+      return aRect.top >= sRect.top - 2 && aRect.bottom <= sRect.bottom + 2 ? sRect : aRect;
+    };
+    const inFullViewport = (rect) => !rect || (rect.bottom > 0 && rect.top < viewportHeight);
+    const inWaitViewport = (rect) => !rect || (rect.bottom > WAIT_VIEWPORT_TOP_MIN_BOTTOM && rect.top < waitBottomBound);
     const decide=(sku,reason)=>{if(!(sku in skuDecisions)||(decisionRank[reason]??0)>(decisionRank[skuDecisions[sku]]??0))skuDecisions[sku]=reason};
     const boundary=[...(list.querySelectorAll?.(headingSelector)||[])].find(el=>recommendationHeading.test(textOf(el))&&visible(el));
     const productSku=href=>{try{const u=new URL(href);return u.origin==='https://www.ozon.ru'&&!u.username&&!u.password?u.pathname.match(/^\/product\/(?:[^/]+-)?(\d+)\/?$/)?.[1]||'':''}catch{return ''}};
@@ -315,7 +333,12 @@
       const link = globalScope.OzonStoreScannerCore?.canonicalProductLink(anchor.href) || '',sku=productSku(link);
       if(!sku)continue;
       discovered.add(sku);
-      if(inViewport(anchor))viewportSkus.add(sku);
+      if(!viewportSkus.has(sku)||!waitViewportSkus.has(sku)){
+        const cardShell=findCardShell(anchor,sku);
+        const cardRect=cardViewportRect(anchor,cardShell);
+        if(inFullViewport(cardRect))viewportSkus.add(sku);
+        if(inWaitViewport(cardRect))waitViewportSkus.add(sku);
+      }
       if(skipSkus&&skipSkus.has(sku)){observed.add(sku);continue;}
       if(seenCardSkus.has(sku))continue;
       decide(sku,'erp_pending');
@@ -362,10 +385,11 @@
         else if(!globalScope.OzonCategoryCore.priceAllowed(product,options))decide(sku,'price_outside');
       }
     }
-    const viewportPendingSkus = [...viewportSkus].filter(sku => pending.has(sku));
+    const viewportPendingSkus = [...waitViewportSkus].filter(sku => pending.has(sku));
     const viewportUnobservedSkus = [...viewportSkus].filter(sku => !observed.has(sku));
-    const viewportErpReadySkus = [...viewportSkus].filter(sku => erpReady.has(sku));
-    return { products, observedSkus: [...observed], discoverSkus:[...discovered], erpReadySkus:[...erpReady], labelHitSkus:[...labelHit], pendingSkus:[...pending],pendingCount:pending.size, viewportSkus:[...viewportSkus], viewportPendingSkus, viewportUnobservedSkus, viewportErpReadySkus, skuDecisions, available: anchors.length > 0 };
+    const viewportErpReadySkus = [...waitViewportSkus].filter(sku => erpReady.has(sku));
+    const viewportObservedSkus = [...waitViewportSkus].filter(sku => observed.has(sku));
+    return { products, observedSkus: [...observed], discoverSkus:[...discovered], erpReadySkus:[...erpReady], labelHitSkus:[...labelHit], pendingSkus:[...pending],pendingCount:pending.size, viewportSkus:[...viewportSkus], viewportPendingSkus, viewportUnobservedSkus, viewportErpReadySkus, viewportObservedSkus, skuDecisions, available: anchors.length > 0 };
   }
   function pagination(doc, core, categoryUrl) {
     const page=Number(new URL(categoryUrl).searchParams.get('page')||1);
@@ -386,7 +410,7 @@
     return href || '';
   }
   function createReader(doc, core) { return { read: (url, options, list=pickList(doc), skipSkus=null) => readCards(list, core, url, options, skipSkus), next: (url) => pagination(doc, core, url), pickList: () => pickList(doc) }; }
-  globalScope.OzonCategoryScanner = Object.freeze({ createReader, readCards, pickList, confirmPagePrice, confirmRubPrice, detectCurrencyMismatch, detectNonRubCurrency, pruneScrolledCards, MAX_SAMPLES, MAX_SCROLLS, PROACTIVE_NEXT_PAGE_SCROLLS, PROACTIVE_NEXT_PAGE_SKUS, FORCE_NEXT_PAGE_SCROLLS, REVISIT_MAX_SCROLLS, FORCE_NEXT_PAGE_SKUS, SYNTHETIC_NEXT_PAGE_SKUS, FAST_SKIP_SETTLE_MS, FAST_SKIP_SCROLL_RATIO, NORMAL_SCROLL_RATIO, VIEWPORT_POLL_MS, VIEWPORT_ERP_MAX_WAIT_MS, WHOLE_VIEWPORT_ERP_PAUSE_MS, BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS, STALE_NO_NEW_SKU_MS });
+  globalScope.OzonCategoryScanner = Object.freeze({ createReader, readCards, pickList, confirmPagePrice, confirmRubPrice, detectCurrencyMismatch, detectNonRubCurrency, pruneScrolledCards, MAX_SAMPLES, MAX_SCROLLS, PROACTIVE_NEXT_PAGE_SCROLLS, PROACTIVE_NEXT_PAGE_SKUS, FORCE_NEXT_PAGE_SCROLLS, REVISIT_MAX_SCROLLS, FORCE_NEXT_PAGE_SKUS, SYNTHETIC_NEXT_PAGE_SKUS, SYNTHETIC_MIN_NORMAL_SCROLLS, FAST_SKIP_SETTLE_MS, FAST_SKIP_SCROLL_RATIO, NORMAL_SCROLL_RATIO, VIEWPORT_POLL_MS, VIEWPORT_ERP_MAX_WAIT_MS, WHOLE_VIEWPORT_ERP_PAUSE_MS, BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS, STALE_NO_NEW_SKU_MS });
 
   const core = globalScope.OzonCategoryCore;
   if (!core || !globalScope.chrome?.runtime?.onMessage || !core.exactPageUrl(globalScope.location?.href || '') || globalScope.__ozonCategoryListenerInstalled) return;
@@ -611,13 +635,13 @@
     }
     const initialKnownSkus = new Set([...(msg.observedSkus||[]), ...(msg.pendingSkus||[])]);
     const prevPageCompareSkus = Array.isArray(msg.previousPageSkus) && msg.previousPageSkus.length ? new Set(msg.previousPageSkus) : initialKnownSkus;
-    const tabDiscoveredSkus = new Set(), tabNewVsPreviousPageSkus = new Set();
+    const tabFreshObservedSkus = new Set(), tabViewportObservedSkus = new Set(), tabNewVsPreviousPageSkus = new Set();
     const sentObserved = new Set(msg.observedSkus||[]), sentDiscovered = new Set(), sentErpReady = new Set(), sentLabelHit = new Set(), sentDecisions = new Map();
-    let scrolls = 0, stable = 0, bottomStable = 0, lastHeight = -1, noListPolls = 0,ambiguousPolls=0,reviewPasses=0,bottomSince=0,previousHidden=hidden(),zeroNewObserved=0,pageNewObserved=0;
+    let scrolls = 0, normalScrolls = 0, samplePassesOnPage = 0, consecutiveNoNewVsPrevPasses = 0, stable = 0, bottomStable = 0, lastHeight = -1, noListPolls = 0,ambiguousPolls=0,reviewPasses=0,bottomSince=0,previousHidden=hidden(),zeroNewObserved=0,pageNewObserved=0;
     let recheckFromTop=!!msg.recheckFromTop;
     const revisitPendingOnly=msg.revisitPendingOnly===true;
-    let viewportWaitSince=0,lastSampleSentAt=0,lastNewSkuAt=Date.now(),lastAck=null,viewportSawErpReady=false;
-    const viewportTimedOutSkus=new Set();
+    let wholeViewportWaitSince=0,lastSampleSentAt=0,lastNewSkuAt=Date.now(),lastAck=null,viewportSawErpReady=false;
+    const viewportTimedOutSkus=new Set(), viewportWaitSinceBySku=new Map();
     const rubRange=resolvedPagePriceRange(msg.options);let pagePriceConfirmed=!rubRange,pricePolls=0;
     const wait=ms=>waitForRun(run,ms);
     const settle=()=>hidden()?BACKGROUND_SETTLE_MS:FOREGROUND_SETTLE_MS;
@@ -626,7 +650,7 @@
     for (let sample = 0; sample < MAX_SAMPLES && scrolls <= MAX_SCROLLS; sample++) {
       if (activeRun!==run) return;
       if(core.exactPageUrl(globalScope.location.href)!==url)return done(msg,false,'wrong_category_page','','',[...pending]);
-      const pageHidden=hidden();if(previousHidden&&!pageHidden){noListPolls=0;stable=0;bottomStable=0;bottomSince=0;reviewPasses=0;viewportWaitSince=0;viewportSawErpReady=false;}previousHidden=pageHidden;
+      const pageHidden=hidden();if(previousHidden&&!pageHidden){noListPolls=0;stable=0;bottomStable=0;bottomSince=0;reviewPasses=0;wholeViewportWaitSince=0;viewportSawErpReady=false;}previousHidden=pageHidden;
       const verification=verificationDetail(globalScope.document);
       if(verification)return done(msg,false,'manual-verification','',verification,[...pending]);
       if(!pagePriceConfirmed){
@@ -638,7 +662,7 @@
           await wait(pageHidden?BACKGROUND_SETTLE_MS:LIST_WAIT_MS);sample--;continue;
         }
       }
-      if(recheckFromTop){recheckFromTop=false;viewportWaitSince=0;viewportSawErpReady=false;viewportTimedOutSkus.clear();globalScope.scrollTo(0,0);}
+      if(recheckFromTop){recheckFromTop=false;wholeViewportWaitSince=0;viewportWaitSinceBySku.clear();viewportSawErpReady=false;viewportTimedOutSkus.clear();globalScope.scrollTo(0,0);}
       const candidates = mainCandidates(globalScope.document);
       const list = pickList(globalScope.document,candidates);
       if(!list&&candidates.size>1){
@@ -651,7 +675,6 @@
       const result=reader.read(url,msg.options||{},list,observed);
       const endMarker = list?.querySelector?.('[data-testid*="no-more"], [data-testid="end-of-list"], [data-testid="catalog-list-end"]');
       if(!list||(!result.available&&!visible(endMarker))){
-        if(isSyntheticPage&&!pageHidden&&noListPolls>=8)return done(msg,true,'visible_catalog_end','','',[...pending]);
         if(noListPolls>=LIST_WAIT_POLLS&&!pageHidden)return done(msg,false,'catalog_list_unavailable','','',[...pending]);
         if(noListPolls>=LIST_WAIT_POLLS)noListPolls=0;
         if(noListPolls%5===0){const ack=await reportWait('catalog_loading');if(waitStopped(ack))return;}
@@ -659,10 +682,21 @@
         await wait(pageHidden?BACKGROUND_SETTLE_MS:LIST_WAIT_MS);sample--;continue;
       }
       noListPolls = 0;
-      for(const sku of result.discoverSkus||[]){tabDiscoveredSkus.add(sku);if(!prevPageCompareSkus.has(sku))tabNewVsPreviousPageSkus.add(sku);}
       const newObserved=result.observedSkus.some(sku=>!observed.has(sku));
       for(const sku of result.pendingSkus)if(!observed.has(sku))pending.add(sku);
-      for(const sku of result.observedSkus){observed.add(sku);pending.delete(sku)}
+      for(const sku of result.observedSkus){
+        observed.add(sku);pending.delete(sku);
+        if(!initialKnownSkus.has(sku))tabFreshObservedSkus.add(sku);
+      }
+      samplePassesOnPage++;
+      const prevCompareCount=tabNewVsPreviousPageSkus.size;
+      for(const sku of result.viewportSkus||[]){
+        if(observed.has(sku))tabViewportObservedSkus.add(sku);
+        if(observed.has(sku)&&!prevPageCompareSkus.has(sku))tabNewVsPreviousPageSkus.add(sku);
+      }
+      for(const sku of tabFreshObservedSkus)if(!prevPageCompareSkus.has(sku))tabNewVsPreviousPageSkus.add(sku);
+      if(tabNewVsPreviousPageSkus.size===prevCompareCount)consecutiveNoNewVsPrevPasses++;
+      else consecutiveNoNewVsPrevPasses=0;
       const products=result.products.filter(p=>!sent.has(p.sku));
       const deltaObserved=result.observedSkus.filter(sku=>!sentObserved.has(sku));
       const deltaDiscover=result.discoverSkus.filter(sku=>!sentDiscovered.has(sku));
@@ -671,19 +705,34 @@
       const deltaDecisions={};
       for(const [sku,outcome] of Object.entries(result.skuDecisions||{}))if(sentDecisions.get(sku)!==outcome)deltaDecisions[sku]=outcome;
       if(deltaDiscover.length>0||deltaObserved.length>0)lastNewSkuAt=Date.now();
-      if((result.viewportErpReadySkus?.length||0)>0)viewportSawErpReady=true;
+      if((result.viewportErpReadySkus?.length||0)>0||(result.viewportObservedSkus?.length||0)>0)viewportSawErpReady=true;
       const unwaitedViewportPending=(result.viewportPendingSkus||[]).filter(sku=>!viewportTimedOutSkus.has(sku));
+      const unwaitedSet=new Set(unwaitedViewportPending);
+      for(const sku of [...viewportWaitSinceBySku.keys()])if(!unwaitedSet.has(sku))viewportWaitSinceBySku.delete(sku);
       const wholeViewportNoErp=!revisitPendingOnly&&!viewportSawErpReady&&unwaitedViewportPending.length>0&&(unwaitedViewportPending.length>=2||(result.viewportSkus?.length||0)===unwaitedViewportPending.length);
-      const maxViewportWait=wholeViewportNoErp
-        ?(pageHidden?BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS:WHOLE_VIEWPORT_ERP_PAUSE_MS)
-        :(pageHidden?BACKGROUND_VIEWPORT_ERP_MAX_WAIT_MS:VIEWPORT_ERP_MAX_WAIT_MS);
-      let waitingForViewportErp=false,wholeViewportErpTimedOut=false;
+      const partialMaxWait=pageHidden?BACKGROUND_VIEWPORT_ERP_MAX_WAIT_MS:VIEWPORT_ERP_MAX_WAIT_MS;
+      const wholeMaxWait=pageHidden?BACKGROUND_WHOLE_VIEWPORT_ERP_PAUSE_MS:WHOLE_VIEWPORT_ERP_PAUSE_MS;
+      const maxViewportWait=wholeViewportNoErp?wholeMaxWait:partialMaxWait;
+      let waitingForViewportErp=false,wholeViewportErpTimedOut=false,activeWaitSince=0,activePendingCount=unwaitedViewportPending.length;
       if(unwaitedViewportPending.length>0){
-        if(!viewportWaitSince)viewportWaitSince=Date.now();
-        if(Date.now()-viewportWaitSince<maxViewportWait)waitingForViewportErp=true;
-        else if(wholeViewportNoErp)wholeViewportErpTimedOut=true;
-        else {for(const sku of unwaitedViewportPending)viewportTimedOutSkus.add(sku);viewportWaitSince=0;viewportSawErpReady=false;}
-      }else{viewportWaitSince=0;viewportSawErpReady=false;}
+        const nowTs=Date.now();
+        for(const sku of unwaitedViewportPending)if(!viewportWaitSinceBySku.has(sku))viewportWaitSinceBySku.set(sku,nowTs);
+        if(wholeViewportNoErp){
+          if(!wholeViewportWaitSince)wholeViewportWaitSince=nowTs;
+          activeWaitSince=wholeViewportWaitSince;
+          if(nowTs-wholeViewportWaitSince<wholeMaxWait)waitingForViewportErp=true;
+          else wholeViewportErpTimedOut=true;
+        }else{
+          wholeViewportWaitSince=0;
+          const remaining=[];
+          for(const sku of unwaitedViewportPending){
+            const startedAt=viewportWaitSinceBySku.get(sku)||nowTs;
+            if(nowTs-startedAt>=partialMaxWait){viewportTimedOutSkus.add(sku);viewportWaitSinceBySku.delete(sku);}
+            else {remaining.push(sku);if(!activeWaitSince||startedAt<activeWaitSince)activeWaitSince=startedAt;}
+          }
+          if(remaining.length>0){waitingForViewportErp=true;activePendingCount=remaining.length;}
+        }
+      }else{wholeViewportWaitSince=0;viewportSawErpReady=false;viewportWaitSinceBySku.clear();}
       const hasDelta=products.length>0||deltaObserved.length>0||deltaDiscover.length>0||deltaErpReady.length>0||deltaLabelHit.length>0||Object.keys(deltaDecisions).length>0;
       const shouldSendSample=!waitingForViewportErp||lastSampleSentAt===0||hasDelta||(Date.now()-lastSampleSentAt>=2500);
       const categoryName=textOf(globalScope.document.querySelector?.('h1')).slice(0,120);
@@ -713,13 +762,13 @@
         if(ack.hud||canMountHud()){
           const nowTime=new Date().toLocaleTimeString('zh-CN',{hour12:false});
           const baseHud=ack.hud||{};
-          const waitSec=Math.max(1,Math.ceil((Date.now()-viewportWaitSince)/1000));
+          const waitSec=Math.max(1,Math.ceil((Date.now()-(activeWaitSince||Date.now()))/1000));
           const maxSec=Math.round(maxViewportWait/1000);
           const statusText=staleMinutes>=2
             ?`采集页仍有响应，已 ${staleMinutes} 分钟未发现新商品${pageHidden?'（后台可能被限流，建议切回前台）':''}`
             :wholeViewportNoErp
-              ?`等待毛子 ERP 加载（本屏 ${unwaitedViewportPending.length} 件均未出卡 · 已等 ${waitSec}/${maxSec}s）`
-              :`等待本屏毛子 ERP 加载（${unwaitedViewportPending.length} 件待出卡 · ${waitSec}/${maxSec}s）`;
+              ?`等待毛子 ERP 加载（本屏 ${activePendingCount} 件均未出卡 · 已等 ${waitSec}/${maxSec}s）`
+              :`等待本屏毛子 ERP 加载（${activePendingCount} 件待出卡 · ${waitSec}/${maxSec}s）`;
           updateCategoryHud({...baseHud,pending:pending.size,observed:baseHud.observed??observed.size,noNewSkuMinutes:staleMinutes,pageHidden,savedAt:nowTime,statusText});
         }
         await wait(pageHidden?BACKGROUND_SETTLE_MS:VIEWPORT_POLL_MS);sample--;continue;
@@ -734,7 +783,7 @@
       const reachedEnd = confirmedBottom && stable >= 2 && visible(endMarker);
       if(revisitPendingOnly&&(nextUrl||reachedEnd||scrolls>=REVISIT_MAX_SCROLLS||isMemoryHigh())){
         if(pending.size&&reviewPasses<1){
-          reviewPasses++;scrolls=0;viewportWaitSince=0;viewportSawErpReady=false;viewportTimedOutSkus.clear();
+          reviewPasses++;scrolls=0;wholeViewportWaitSince=0;viewportWaitSinceBySku.clear();viewportSawErpReady=false;viewportTimedOutSkus.clear();
           globalScope.scrollTo(0,0);stable=0;bottomStable=0;bottomSince=0;lastHeight=-1;
           await wait(settle());continue;
         }
@@ -743,7 +792,7 @@
       if(nextUrl||reachedEnd){
         if(pending.size&&reviewPasses<MAX_REVIEW_PASSES){
           reviewPasses++;const reviewAck=await reportWait('review_pending');if(waitStopped(reviewAck))return;
-          viewportWaitSince=0;viewportSawErpReady=false;viewportTimedOutSkus.clear();
+          wholeViewportWaitSince=0;viewportWaitSinceBySku.clear();viewportSawErpReady=false;viewportTimedOutSkus.clear();
           globalScope.scrollTo(0,0);stable=0;bottomStable=0;bottomSince=0;lastHeight=-1;
           await wait(settle());continue;
         }
@@ -751,24 +800,23 @@
         if(pending.size)return done(msg,false,'pending_cards','','',[...pending]);
         return nextUrl?done(msg,false,'next_page_available',nextUrl,'',[...pending]):done(msg,true,'visible_catalog_end','','',[...pending]);
       }
-      if(isSyntheticPage&&!revisitPendingOnly&&!pageHidden&&confirmedBottom&&stable>=5&&!nextUrl&&tabNewVsPreviousPageSkus.size===0){
+      if(isSyntheticPage&&!revisitPendingOnly&&!pageHidden&&confirmedBottom&&stable>=5&&!nextUrl&&tabNewVsPreviousPageSkus.size===0&&samplePassesOnPage>=2&&consecutiveNoNewVsPrevPasses>=3){
         return done(msg,true,'visible_catalog_end','','',[...pending]);
       }
       const softPaginate = !revisitPendingOnly && pending.size===0 && (scrolls>=PROACTIVE_NEXT_PAGE_SCROLLS || pageNewObserved>=PROACTIVE_NEXT_PAGE_SKUS);
       const highMemory = isMemoryHigh();
-      const syntheticPaginate = !revisitPendingOnly && (tabDiscoveredSkus.size>=SYNTHETIC_NEXT_PAGE_SKUS || highMemory);
+      const realFreshReady = tabFreshObservedSkus.size>=SYNTHETIC_NEXT_PAGE_SKUS && normalScrolls>=SYNTHETIC_MIN_NORMAL_SCROLLS;
+      const legacyCatchupReady = initialKnownSkus.size>=SYNTHETIC_NEXT_PAGE_SKUS && tabViewportObservedSkus.size>=SYNTHETIC_NEXT_PAGE_SKUS && scrolls>=SYNTHETIC_MIN_NORMAL_SCROLLS && (!isSyntheticPage || tabNewVsPreviousPageSkus.size>0);
+      const syntheticPaginate = !revisitPendingOnly && (realFreshReady || legacyCatchupReady || highMemory);
       const forcePaginate = !revisitPendingOnly && (scrolls>=FORCE_NEXT_PAGE_SCROLLS || pageNewObserved>=FORCE_NEXT_PAGE_SKUS || highMemory);
       if(softPaginate || forcePaginate || syntheticPaginate){
         const earlyNextUrl=reader.next(url);
         if(earlyNextUrl)return done(msg,false,'next_page_available',earlyNextUrl,'',[...pending]);
         if(syntheticPaginate){
           const syntheticNextUrl=core.nextPageUrl?.(url)||'';
-          if(syntheticNextUrl){
-            if(isSyntheticPage&&tabNewVsPreviousPageSkus.size===0){
-              if(!pageHidden)return done(msg,true,'visible_catalog_end','','',[...pending]);
-            }else{
-              return done(msg,false,'next_page_available',syntheticNextUrl,'',[...pending],{syntheticPagination:true,pageDiscoveredSkus:[...tabDiscoveredSkus].slice(0,120)});
-            }
+          if(syntheticNextUrl&&(realFreshReady||legacyCatchupReady||(highMemory&&(!isSyntheticPage||tabNewVsPreviousPageSkus.size>0)))){
+            const recorded=(tabFreshObservedSkus.size?tabFreshObservedSkus:tabViewportObservedSkus);
+            return done(msg,false,'next_page_available',syntheticNextUrl,'',[...pending],{syntheticPagination:true,pageDiscoveredSkus:[...recorded].slice(0,120)});
           }
         }
         if(highMemory)return done(msg,false,'memory_recycle','','',[...pending]);
@@ -798,9 +846,9 @@
       }
       const scrollStep = fastSkip ? Math.max(320, Math.floor((globalScope.innerHeight||800) * FAST_SKIP_SCROLL_RATIO)) : Math.max(200, Math.floor((globalScope.innerHeight||800) * NORMAL_SCROLL_RATIO));
       const beforeScroll=globalScope.scrollY;globalScope.scrollBy(0, scrollStep);
-      viewportWaitSince=0;viewportSawErpReady=false;
+      wholeViewportWaitSince=0;viewportSawErpReady=false;
       if(pageHidden&&Math.abs(globalScope.scrollY-beforeScroll)<5){const waiting=await reportWait('scroll_stalled');if(waitStopped(waiting))return;await wait(BACKGROUND_RETRY_MS);sample--;continue;}
-      scrolls++;
+      scrolls++;if(!fastSkip)normalScrolls++;
       await wait(fastSkip ? FAST_SKIP_SETTLE_MS : settle());
     }
     return done(msg, false, 'scan_bound_reached','','',[...pending]);

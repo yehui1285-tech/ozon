@@ -634,28 +634,41 @@ mockPauseCb({ ok: false, error: '后台拒绝测试错误' });
 assert.equal(nodesByAttr.get('status').textContent, '后台拒绝测试错误', 'HUD error stays visible when background rejects');
 assert.equal(nodesByAttr.get('status').classList.contains('warn'), true);
 
-// V1.78-1 / V1.79: China-zone infinite scroll triggers clean synthetic pagination to &page=2 at SYNTHETIC_NEXT_PAGE_SKUS (54) and returns pageDiscoveredSkus.
+// V1.78-1 / V1.80: China-zone infinite scroll triggers clean synthetic pagination to &page=2 only after 72 fresh observed SKUs AND >= 8 normal scrolls.
 reported.length = 0;
 timers.clear();
 bg.scrollY = 0;
 bg.document.hidden = false;
+bg.document.documentElement.scrollHeight = 100000;
+bg.scrollBy = (_x, y) => { bg.scrollY += y; };
 bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500';
-const syntheticCardsBatch1 = Array.from({ length: 56 }, (_, idx) => card(String(95000 + idx), `china-${idx}`, '无标签'));
-const syntheticList = makeEl({ widget: 'tileGridDesktop', children: syntheticCardsBatch1 });
+const syntheticCardsBatch1 = Array.from({ length: 74 }, (_, idx) => card(String(95000 + idx), `china-${idx}`, '无标签'));
+const syntheticList = makeEl({ widget: 'tileGridDesktop', children: syntheticCardsBatch1.slice(0, 10) });
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [syntheticList] : [];
 bg.chrome.runtime.sendMessage = (m, cb) => { reported.push(m); cb({ ok: true }); };
 backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'syn-p1', categoryUrl: bg.location.href }, {}, () => {});
 await new Promise(setImmediate);
+assert.equal(context.OzonCategoryScanner.SYNTHETIC_NEXT_PAGE_SKUS, 72);
+assert.equal(context.OzonCategoryScanner.SYNTHETIC_MIN_NORMAL_SCROLLS, 8);
+assert.equal(reported.some(m => m.type === 'categoryPageDone'), false, 'must NOT paginate immediately on first pass without >= 8 normal scrolls');
+for (let i = 1; i <= 9 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
+  const nextSlice = syntheticCardsBatch1.slice(i * 8, i * 8 + 10);
+  if (nextSlice.length) { syntheticList.children = nextSlice; nextSlice.forEach(c => { c.parentElement = syntheticList; }); }
+  fakeNow += 1700;
+  wake('syn-p1');
+  await new Promise(setImmediate);
+}
 const synDone1 = reported.find(m => m.type === 'categoryPageDone');
-assert.equal(context.OzonCategoryScanner.SYNTHETIC_NEXT_PAGE_SKUS, 54);
-assert.equal(synDone1?.reason, 'next_page_available', 'synthesizes page=2 once per-tab discovered SKUs reach SYNTHETIC_NEXT_PAGE_SKUS');
+assert.equal(synDone1?.reason, 'next_page_available', 'synthesizes page=2 once real fresh observed >= 72 and normalScrolls >= 8');
 assert.equal(synDone1?.nextUrl, 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=2');
 assert.equal(synDone1?.syntheticPagination, true);
-assert.equal(synDone1?.pageDiscoveredSkus?.length, 56);
+assert.equal(synDone1?.pageDiscoveredSkus?.length, 74);
 
-// V1.78-2: Synthetic page=2 with 0 newly discovered SKUs completes catalog cleanly instead of paging to 1000.
+// V1.78-2 / V1.80: Synthetic page=2 completes as visible_catalog_end ONLY after confirmed stable bottom AND consecutive repeated passes.
 reported.length = 0;
 timers.clear();
+bg.scrollY = 0;
+bg.document.documentElement.scrollHeight = 600;
 bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=2';
 backgroundListener({
   type: 'categoryScanStart',
@@ -663,12 +676,20 @@ backgroundListener({
   attemptId: 'syn-p2-dup',
   categoryUrl: bg.location.href,
   syntheticPage: true,
+  previousPageSkus: syntheticCardsBatch1.map((_, idx) => String(95000 + idx)),
   observedSkus: syntheticCardsBatch1.map((_, idx) => String(95000 + idx)),
 }, {}, () => {});
 await new Promise(setImmediate);
+assert.equal(reported.some(m => m.type === 'categoryPageDone'), false, 'must NOT terminate on first sample before confirmed stable bottom');
+for (let i = 0; i < 8 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
+  fakeNow += 1700;
+  wake('syn-p2-dup');
+  await new Promise(setImmediate);
+}
 const synDoneDup = reported.find(m => m.type === 'categoryPageDone');
-assert.equal(synDoneDup?.complete, true, 'zero new discovered SKUs on synthetic page terminates category cleanly');
+assert.equal(synDoneDup?.complete, true, 'confirmed stable bottom with repeated SKUs terminates category cleanly');
 assert.equal(synDoneDup?.reason, 'visible_catalog_end');
+bg.document.documentElement.scrollHeight = 100000;
 
 // V1.78-3: Synthetic page=5 redirected back to page=1 terminates category as visible_catalog_end rather than wrong_category_page.
 reported.length = 0;
@@ -685,7 +706,7 @@ const synBounceDone = reported.find(m => m.type === 'categoryPageDone');
 assert.equal(synBounceDone?.complete, true);
 assert.equal(synBounceDone?.reason, 'visible_catalog_end');
 
-// V1.78-4: Synthetic empty page past tail completes after 8 empty polls.
+// V1.80-1 (Codex Scenario 2): Synthetic empty page stays patient past 8s (>12 polls) and captures delayed list; 30 polls pauses cleanly as catalog_list_unavailable (NOT visible_catalog_end).
 reported.length = 0;
 timers.clear();
 bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=6';
@@ -693,26 +714,51 @@ bg.document.querySelectorAll = () => [];
 backgroundListener({
   type: 'categoryScanStart',
   batchId: 'hidden-b',
-  attemptId: 'syn-empty',
+  attemptId: 'syn-slow-list',
   categoryUrl: bg.location.href,
   syntheticPage: true,
 }, {}, () => {});
 await new Promise(setImmediate);
-for (let i = 0; i < 10 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
-  fakeNow += 1200;
-  wake('syn-empty');
+for (let i = 0; i < 12; i++) {
+  fakeNow += 1050;
+  wake('syn-slow-list');
   await new Promise(setImmediate);
 }
-const synEmptyDone = reported.find(m => m.type === 'categoryPageDone');
-assert.equal(synEmptyDone?.complete, true);
-assert.equal(synEmptyDone?.reason, 'visible_catalog_end');
+assert.equal(reported.some(m => m.type === 'categoryPageDone'), false, 'synthetic page loading >12s (>8s) must NOT finish prematurely as catalog end');
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [mainList] : [];
+fakeNow += 1050;
+wake('syn-slow-list');
+await new Promise(setImmediate);
+assert.ok(reported.some(m => m.type === 'categorySample' && (m.products || []).some(p => p.sku === '10001')), 'captures products when synthetic page list arrives after 12s');
+backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'syn-slow-list' }, {}, () => {});
 
-// V1.79-1: Resumed batch with historical observedSkus still advances page=2 -> page=3 when page=2 differs from previousPageSkus.
 reported.length = 0;
 timers.clear();
+bg.document.querySelectorAll = () => [];
+backgroundListener({
+  type: 'categoryScanStart',
+  batchId: 'hidden-b',
+  attemptId: 'syn-timeout-list',
+  categoryUrl: bg.location.href,
+  syntheticPage: true,
+}, {}, () => {});
+await new Promise(setImmediate);
+for (let i = 0; i < 32 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
+  fakeNow += 1050;
+  wake('syn-timeout-list');
+  await new Promise(setImmediate);
+}
+const synTimeoutDone = reported.find(m => m.type === 'categoryPageDone');
+assert.equal(synTimeoutDone?.complete, false, 'empty list past 30 polls must pause instead of marking catalog complete');
+assert.equal(synTimeoutDone?.reason, 'catalog_list_unavailable');
+
+// V1.79-1 / V1.80: Resumed batch with historical observedSkus still advances page=2 -> page=3 across 8 scrolls when page=2 differs from previousPageSkus.
+reported.length = 0;
+timers.clear();
+bg.scrollY = 0;
 bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=2';
-const resumePage1Skus = Array.from({ length: 54 }, (_, idx) => String(96000 + idx));
-const resumePage2Skus = Array.from({ length: 54 }, (_, idx) => String(96036 + idx));
+const resumePage1Skus = Array.from({ length: 72 }, (_, idx) => String(96000 + idx));
+const resumePage2Skus = Array.from({ length: 72 }, (_, idx) => String(96036 + idx));
 const resumePage2Cards = resumePage2Skus.map((sku, idx) => card(sku, `resume-p2-${idx}`, '无标签'));
 const resumePage2List = makeEl({ widget: 'tileGridDesktop', children: resumePage2Cards });
 bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [resumePage2List] : [];
@@ -726,9 +772,83 @@ backgroundListener({
   observedSkus: [...resumePage1Skus, ...resumePage2Skus, ...Array.from({ length: 380 }, (_, idx) => String(97000 + idx))],
 }, {}, () => {});
 await new Promise(setImmediate);
+for (let i = 0; i < 10 && !reported.some(m => m.type === 'categoryPageDone'); i++) {
+  fakeNow += 1700;
+  wake('syn-resume-p2');
+  await new Promise(setImmediate);
+}
 const synResumeDone = reported.find(m => m.type === 'categoryPageDone');
 assert.equal(synResumeDone?.reason, 'next_page_available', 'must advance to page=3 when page=2 differs from page=1 even if all page=2 SKUs were in legacy observedSkus');
 assert.equal(synResumeDone?.nextUrl, 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500&page=3');
+
+// V1.80-2 (Codex Scenario 1): Whole-card reading zone (top < 0.78h & bottom > 40) excludes bottom-peeking cards without enabling fastSkip,
+// retains top-clipped cards with visible ERP panel, preserves per-SKU wait time across gentle scroll, and ignores off-screen preloaded DOM nodes for pagination.
+const peekingUnready = makeEl({
+  text: '100,00 ¥\nSKU：98101',
+  children: [makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/p-98101/', text: 'peeking-card' })],
+});
+peekingUnready.getBoundingClientRect = () => ({ width: 200, height: 320, top: 700, bottom: 1020 });
+peekingUnready.children[0].getBoundingClientRect = () => ({ width: 200, height: 220, top: 700, bottom: 920 });
+const peekingList = makeEl({ widget: 'tileGridDesktop', children: [card('98100', 'top-ready', '无标签'), peekingUnready] });
+const peekingRead = reader.read('https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500', {}, peekingList);
+assert.equal(peekingRead.viewportSkus.includes('98101'), true, 'bottom-peeking card stays in viewportSkus to block fastSkip');
+assert.equal(peekingRead.viewportUnobservedSkus.includes('98101'), true, 'bottom-peeking card blocks fastSkip');
+assert.equal(peekingRead.viewportPendingSkus.includes('98101'), false, 'bottom-peeking card must NOT deadlock in-place ERP wait');
+
+// Card whose top scrolled above 0 while ERP panel bottom=140 remains visible stays inside waitViewportSkus.
+const topClippedCard = makeEl({
+  text: '100,00 ¥\n毛子ERP\nSKU：98102\n月销量：加载中',
+  children: [makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/p-98102/', text: 'clipped-card' })],
+});
+topClippedCard.getBoundingClientRect = () => ({ width: 200, height: 320, top: -180, bottom: 140 });
+topClippedCard.children[0].getBoundingClientRect = () => ({ width: 200, height: 120, top: -180, bottom: -60 });
+const clippedRead = reader.read('https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500', {}, makeEl({ widget: 'tileGridDesktop', children: [topClippedCard] }));
+assert.equal(clippedRead.viewportPendingSkus.includes('98102'), true, 'card with top above viewport and visible ERP bottom=140 remains tracked');
+
+// Gentle scroll keeps per-SKU accumulated wait time rather than resetting to 0s, and does not trigger fastSkip.
+reported.length = 0;
+timers.clear();
+const gentleSteps = [];
+bg.scrollY = 0;
+bg.innerHeight = 800;
+bg.document.hidden = false;
+bg.document.documentElement.scrollHeight = 100000;
+bg.scrollBy = (_x, y) => { gentleSteps.push(y); bg.scrollY += y; };
+const topReadyRow = card('98200', 'ready-row', '无标签');
+const slowHeroCard = makeEl({
+  text: '150,00 ¥\n毛子ERP\nSKU：98201\n月销量：加载中',
+  children: [makeEl({ tag: 'A', href: 'https://www.ozon.ru/product/p-98201/', text: 'slow-hero' })],
+});
+slowHeroCard.getBoundingClientRect = () => ({ width: 200, height: 320, top: 200, bottom: 520 });
+slowHeroCard.children[0].getBoundingClientRect = () => ({ width: 200, height: 180, top: 200, bottom: 380 });
+const offscreenPreloaded = Array.from({ length: 80 }, (_, idx) => {
+  const el = makeEl({
+    text: `150,00 ¥\nSKU：${98300 + idx}`,
+    children: [makeEl({ tag: 'A', href: `https://www.ozon.ru/product/p-${98300 + idx}/`, text: `pre-${idx}` })],
+  });
+  el.getBoundingClientRect = () => ({ width: 200, height: 300, top: 2000, bottom: 2300 });
+  el.children[0].getBoundingClientRect = () => ({ width: 200, height: 180, top: 2000, bottom: 2180 });
+  return el;
+});
+const gentleList = makeEl({ widget: 'tileGridDesktop', children: [topReadyRow, slowHeroCard, ...offscreenPreloaded] });
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [gentleList] : [];
+bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=13500';
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'gentle-wait', categoryUrl: bg.location.href }, {}, () => {});
+await new Promise(setImmediate);
+assert.equal(gentleSteps.length, 0, 'slow card starts waiting at t=0');
+fakeNow += 5000;
+// User gently nudges mouse scroll slightly, card shifts from top=200 to top=80 (still in reading zone)
+slowHeroCard.getBoundingClientRect = () => ({ width: 200, height: 320, top: 80, bottom: 400 });
+slowHeroCard.children[0].getBoundingClientRect = () => ({ width: 200, height: 180, top: 80, bottom: 260 });
+wake('gentle-wait');
+await new Promise(setImmediate);
+assert.equal(gentleSteps.length, 0, 'at 5s wait after gentle nudge, still waiting and NOT fastSkipping');
+fakeNow += 3200; // total elapsed for 98201 = 8200ms > 8000ms
+wake('gentle-wait');
+await new Promise(setImmediate);
+assert.equal(gentleSteps[0], 480, 'after total 8.2s retained wait across gentle scroll, advances with normal 480px scroll (NOT 600px fastSkip)');
+assert.equal(reported.some(m => m.type === 'categoryPageDone'), false, '80 off-screen preloaded DOM nodes must NOT trigger premature synthetic pagination');
+backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'gentle-wait' }, {}, () => {});
 
 // V1.79-2: HUD hover contrast guard keeps white text on primary blue gradient button.
 assert.ok(categoryScanner.includes('button.chud-primary:hover:not(:disabled){color:#fff'), 'HUD primary button hover keeps readable white text');

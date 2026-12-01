@@ -1,10 +1,15 @@
 # Ozon 当前状态
 
-更新时间：2026-11-30（用户确认工作台 V1.79 已成功部署上线并通过线上验收，源码 `972de72`，含内嵌扩展 `v0.6.97`；独立分享版 `0.6.97` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
+更新时间：2026-12-01（已完成工作台 V1.80 本地源码提交 `f34a751` 含内嵌扩展 `v0.6.98`，**工作台线上部署待由 Codex 发布**；独立分享版 `0.6.98` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
 用途：新对话快速续接。详细过程按需查 [CHANGELOG](CHANGELOG.md) 和 [历史入口](docs/history/README.md)，不把历史待办当作当前任务。
 
 ## 当前版本与结论
 
+- V1.80 / 0.6.98（工作台本地已提交并构建 `f34a751`，**待 Codex 发布上线**；双版独立包已构建，**无新增 D1 数据库迁移**）：
+  - **按整张卡片阅读区（`top < 0.78h && bottom > 40`）判等待 + 按 SKU 保留等待时间**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L241-L390) 通过 `findCardShell` 获取整张商品卡片边界，底部刚露头的下一排（`top >= 0.78h`）不再卡死等待毛子 ERP、同时继续通过 `viewportUnobservedSkus` 禁用 `fastSkip` 正常下滚；卡片顶部已滚出屏幕但下方毛子 ERP 面板仍在视口内（`bottom > 40`）的卡片继续留在追踪区；[viewportWaitSinceBySku](ozon-erp-collector-extension/category-scanner.js#L641) 按 SKU 保留已等待时间，轻滚一格仍留在阅读区内的商品不再清零重算，也不因轻滚触发连续快进，同屏已有就绪/已查商品时不再误报整屏 0 出卡。
+  - **删除“新页 8 秒没列表就算扫完”的危险分支 + 收紧重复页判到底条件**：删除 `isSyntheticPage && noListPolls >= 8 → visible_catalog_end`，统一等待满 `30` 秒，仍无列表时保留进度并暂停提示 `商品列表未加载，点继续重试`；合成页重复判定收紧为必须同时满足 `confirmedBottom && stable >= 5` 且连续多次采样无相对 `previousPageSkus` 新增。
+  - **严格“实查 72 件 + 正常滚动 ≥ 8 次”切页 + 新页出列表再关旧页**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L796-L815) 合成翻页改为统计排除屏外预挂载和历史继承的 `tabFreshObservedSkus >= 72 && normalScrolls >= 8`；[category-background.js](ozon-erp-collector-extension/category-background.js#L453-L500) 正常翻页/切类目/回查先在后台创建新页，待新页首次回传真实商品列表或明确站点提示（`categorySample` / 暂停提示 / 两次列表等待转前台）后再激活新页并关闭 `retiringTabId`（减少换页白闪；防 OOM 爆红及崩溃恢复仍立即关闭旧页）。具体真实站点切换频率、内存水位与风控表现留待实测观察。
+  - 双版 SHA-256：`ozon-erp-collector-extension.zip` = `89CC35ED935328E3C6BF7CB34F3F96BD58B9CBD551C5A8C86339A51A6D1C465E`；`ozon-standalone-extension.zip` = `6A35C29BB70F6DCA5964CDDA4D639B03C60B113C31CA04E6986440150D3DFD41`（已验证独立分享版保留 `retireOldTab`、`viewportWaitSinceBySku` 与 `SYNTHETIC_NEXT_PAGE_SKUS = 72` 且零工作台泄漏）；回滚备份 `_备份_20261201_v180_card_viewport_wait_and_deferred_tab_swap_before`。
 - V1.79 / 0.6.97（用户确认工作台 V1.79 已上线并通过线上验收，源码 `972de72`，**无新增 D1 数据库迁移**；双版独立包已构建）：
   - **类目悬浮窗按钮悬停对比度修复**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L429-L437) 提升 `button.chud-primary:hover:not(:disabled)`（及 `.chud-warn` / `.chud-stop`）样式优先级，悬停「继续 / 暂停」时文字严格保持白色高对比并配合微提亮与柔和阴影，彻底解决蓝字融进蓝紫渐变背景的问题；独立分享版同步生效。
   - **缩小合成切页步长，大幅减少跨页重复快进**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js#L9) 将 `SYNTHETIC_NEXT_PAGE_SKUS` 从 `108` 下调至 `54`（更贴近 Ozon 真实翻页增量，切页后重叠重复屏数减少约 75%）。
@@ -91,6 +96,9 @@
 
 ## 当前待验收与已知边界
 
+- 待线上部署与双版实机验收（V1.80 / 0.6.98）：工作台 `V1.80` 本地提交 `f34a751` 待 Codex 部署上线；覆盖重载 **工作台版 `v0.6.98`** 与 **独立分享版 `0.6.98`** 后，重点在真实 Ozon 页面验收两个核心场景（并实际观察换页体感与稳定性）：
+  1. **延迟 ERP + 轻滚一格**：当毛子 ERP 延迟加载时轻滚一格，底部下一排刚露头不会死等 45s、卡片顶部滚出但 ERP 面板仍可见时继续追踪、且不会触发连续 `fastSkip` 或清空原 SKU 已等待时间；
+  2. **新页慢加载 > 8 秒**：新建分页加载超过 `8` 秒时插件仍保留当前类目与待查 SKU、新页未出列表前旧页不提前关页产生连续白闪，且超过 `30` 秒无列表时保留进度并提示 `商品列表未加载，点继续重试`。
 - 待现场实测（V1.79 / 0.6.97）：工作台 `V1.79`（`972de72`）已上线并通过线上验收，在浏览器覆盖重载 `v0.6.97` / 独立分享版 `0.6.97` 后，建议在真实 Ozon 页面验收：
   1. **悬停可读性**：鼠标悬停左下角悬浮窗「继续 / 暂停」「跳过类目」「停止」三按钮时文字清晰不融色；
   2. **切页重复更少 + 续扫不误停**：中国专区（如 `?category=13500`）滚满 ~54 件主动切下一页后重复快进屏数明显减少；对曾扫描 ~480 件的断点续扫到 `&page=2` 时继续向 `&page=3/4...` 推进，不会误判 `completed`。
