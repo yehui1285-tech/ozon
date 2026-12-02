@@ -119,6 +119,112 @@
     }
     return totals;
   }
+  // Read-only webRequest observer for Ozon catalog XHR/fetch traffic; never stores bodies, headers, cookies, or query strings.
+  const tabTraffic = new Map();
+  const inflightRequests = new Map();
+  const webRequestAvailable = Boolean(chrome.webRequest?.onBeforeRequest?.addListener && chrome.webRequest?.onCompleted?.addListener && chrome.webRequest?.onErrorOccurred?.addListener);
+  function trafficEntry(tabId) {
+    if (!Number.isInteger(tabId) || tabId < 0) return null;
+    let entry = tabTraffic.get(tabId);
+    if (!entry) {
+      entry = { requests: 0, completed: 0, failures: 0, http429: 0, http403: 0, retryAfterUntil: 0, lastStatus: null, lastActivityAt: 0, reported429: 0 };
+      tabTraffic.set(tabId, entry);
+      if (tabTraffic.size > 32) tabTraffic.delete(tabTraffic.keys().next().value);
+    }
+    return entry;
+  }
+  function isOzonListRequest(details) {
+    if (!details || !Number.isInteger(details.tabId) || details.tabId < 0) return false;
+    if (!['xmlhttprequest', 'fetch', 'other'].includes(details.type)) return false;
+    try {
+      const u = new URL(details.url);
+      if (u.protocol !== 'https:' || !(u.hostname === 'ozon.ru' || u.hostname.endsWith('.ozon.ru'))) return false;
+      return /\/api\/(?:composer-api|entrypoint-api)\.bx\/page\/json/i.test(u.pathname) || details.type === 'xmlhttprequest';
+    } catch { return false; }
+  }
+  function trimStaleInflight(ts = Date.now()) {
+    for (const [reqId, item] of inflightRequests) {
+      if (ts - item.at > 60000) inflightRequests.delete(reqId);
+    }
+  }
+  if (webRequestAvailable) {
+    const filter = { urls: ['https://*.ozon.ru/*'] };
+    chrome.webRequest.onBeforeRequest.addListener((details) => {
+      if (!isOzonListRequest(details)) return;
+      const entry = trafficEntry(details.tabId);
+      if (!entry) return;
+      const ts = Date.now();
+      entry.requests++;
+      entry.lastActivityAt = ts;
+      inflightRequests.set(details.requestId, { tabId: details.tabId, at: ts });
+      if (inflightRequests.size > 500) trimStaleInflight(ts);
+    }, filter);
+    chrome.webRequest.onHeadersReceived?.addListener?.((details) => {
+      if (details.statusCode !== 429 || !inflightRequests.has(details.requestId)) return;
+      const entry = trafficEntry(details.tabId);
+      if (!entry) return;
+      const header = details.responseHeaders?.find(h => String(h.name || '').toLowerCase() === 'retry-after')?.value;
+      let sec = Number(header);
+      if (!Number.isFinite(sec) && header) sec = (Date.parse(header) - Date.now()) / 1000;
+      const waitSec = Number.isFinite(sec) ? Math.min(120, Math.max(5, Math.ceil(sec))) : 15;
+      entry.retryAfterUntil = Math.max(entry.retryAfterUntil || 0, Date.now() + waitSec * 1000);
+    }, filter, ['responseHeaders']);
+    const finishReq = (details, failed) => {
+      const item = inflightRequests.get(details.requestId);
+      if (!item) return;
+      inflightRequests.delete(details.requestId);
+      const entry = trafficEntry(item.tabId);
+      if (!entry) return;
+      entry.lastActivityAt = Date.now();
+      const status = Number.isInteger(details.statusCode) ? details.statusCode : 0;
+      entry.lastStatus = status || null;
+      if (!failed) entry.completed++;
+      if (failed || status >= 400) entry.failures++;
+      if (status === 429) {
+        entry.http429++;
+        if (!entry.retryAfterUntil || entry.retryAfterUntil < Date.now()) entry.retryAfterUntil = Date.now() + 15000;
+      }
+      if (status === 403) entry.http403++;
+    };
+    chrome.webRequest.onCompleted.addListener((d) => finishReq(d, false), filter);
+    chrome.webRequest.onErrorOccurred.addListener((d) => finishReq(d, true), filter);
+  }
+  function networkSnapshot(tabId) {
+    if (!webRequestAvailable) return { available: false, inFlight: 0, requests: 0, failures: 0, http429: 0, http403: 0, retryAfterMs: 0, rateLimited: false };
+    const ts = Date.now();
+    trimStaleInflight(ts);
+    const entry = Number.isInteger(tabId) ? tabTraffic.get(tabId) : null;
+    let inFlight = 0;
+    if (Number.isInteger(tabId)) {
+      for (const item of inflightRequests.values()) if (item.tabId === tabId) inFlight++;
+    }
+    const retryAfterMs = entry && entry.retryAfterUntil > ts ? Math.max(0, entry.retryAfterUntil - ts) : 0;
+    return {
+      available: true,
+      inFlight,
+      requests: entry?.requests || 0,
+      completed: entry?.completed || 0,
+      failures: entry?.failures || 0,
+      http429: entry?.http429 || 0,
+      http403: entry?.http403 || 0,
+      retryAfterMs,
+      rateLimited: retryAfterMs > 0,
+      lastStatus: entry?.lastStatus ?? null,
+    };
+  }
+  function mergeTiming(target, delta) {
+    if (!delta || typeof delta !== 'object') return target || { pageLoadingMs: 0, labelWaitMs: 0, activeReadMs: 0 };
+    const out = {
+      pageLoadingMs: Number(target?.pageLoadingMs) || 0,
+      labelWaitMs: Number(target?.labelWaitMs) || 0,
+      activeReadMs: Number(target?.activeReadMs) || 0,
+    };
+    for (const key of ['pageLoadingMs', 'labelWaitMs', 'activeReadMs']) {
+      const val = Number(delta[key]);
+      if (Number.isFinite(val) && val > 0) out[key] += Math.min(600000, Math.round(val));
+    }
+    return out;
+  }
   function diagnosticEvent(batch,type,detail='') { batch.diagnosticEvents ||= []; const stamp=now();if(['watchdog_frozen','tab_discarded'].includes(type)&&batch.diagnosticEvents.at(-1)?.type===type)return;batch.diagnosticEvents.push({at:stamp,type,detail:String(detail).slice(0,180)}); if(batch.diagnosticEvents.length>120)batch.diagnosticEvents=batch.diagnosticEvents.slice(-120); }
   function normalizedPageMetrics(value, task, actualPageUrl) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -1228,6 +1334,17 @@
           if(qualifiedSeen.size>beforeQualified){task.lastAcceptedAt=now();batch.lastAcceptedAt=task.lastAcceptedAt;}
           task.diagnosticCounts=diagnosisCounts(task);
           syncIncompleteCandidates(task, m.incompleteCandidates, new Set(Object.keys(output.products)));
+          if (m.timingDelta && typeof m.timingDelta === 'object') {
+            task.timing = mergeTiming(task.timing, m.timingDelta);
+            batch.timing = mergeTiming(batch.timing, m.timingDelta);
+          }
+          const net = networkSnapshot(batch.tabId);
+          batch.networkStats = net;
+          const tabEntry = Number.isInteger(batch.tabId) ? tabTraffic.get(batch.tabId) : null;
+          if (tabEntry && tabEntry.http429 > (tabEntry.reported429 || 0)) {
+            tabEntry.reported429 = tabEntry.http429;
+            diagnosticEvent(batch, 'rate_limited_429', `Ozon 返回 429 限流（累计 ${tabEntry.http429} 次）`);
+          }
           task.funnel=summarizeTaskFunnel(batch, task);
           batch.funnel=summarizeBatchFunnel(batch);
           batch.diagnosticBrowser=await browserSnapshot(batch,m.pageReportedHidden,m.pageFocused);
@@ -1252,11 +1369,17 @@
             await save(batch);
           }
           const stop = stopBatch || hitPerCategoryLimit;
-          return { ok: true, stop, pageNativeHidden: batch.backgroundExperiment?await nativePageHidden(batch.tabId):false, hud: hudSummary(batch), ...(m.compactAck?{}:{batch:clone(batch)}) };
+          return { ok: true, stop, network: net, pageNativeHidden: batch.backgroundExperiment?await nativePageHidden(batch.tabId):false, hud: hudSummary(batch), ...(m.compactAck?{}:{batch:clone(batch)}) };
         }
         case "categoryWait": {
           const task = assertActive(batch,m,sender);
           if(batch.status!=='running') throw Error('类目批次当前未运行');
+          if (m.timingDelta && typeof m.timingDelta === 'object') {
+            task.timing = mergeTiming(task.timing, m.timingDelta);
+            batch.timing = mergeTiming(batch.timing, m.timingDelta);
+          }
+          const waitNet = networkSnapshot(batch.tabId);
+          batch.networkStats = waitNet;
           if(Number.isInteger(batch.retiringTabId)&&['catalog_loading','price_filter_loading'].includes(m.reason)){
             batch.retiringWaitCount=(Number(batch.retiringWaitCount)||0)+1;
             if(batch.retiringWaitCount>=2)await retireOldTab(batch,{activateNew:true});
@@ -1280,7 +1403,7 @@
             }
           } else delete task.waitSince;
           await save(batch);
-          return {ok:true,hud:hudSummary(batch)};
+          return {ok:true,network:waitNet,hud:hudSummary(batch)};
         }
         case "categoryPageDone": {
           const task = assertActive(batch, m, sender);
@@ -1404,12 +1527,12 @@
               const sku=String(rawSku);
               if(/^\d{1,24}$/.test(sku)&&!Object.hasOwn(diagnosticDecisions,sku))diagnosticDecisions[sku]='unknown';
             }
-            return {key:t.sellerKey,status:t.status,pagePriceStatus:t.pagePriceStatus||null,removedFromQueue:t.removedFromQueue===true,counts,funnel:summarizeTaskFunnel(source,t),incompleteCandidateCount:(t.incompleteCandidates||[]).length,incompleteCandidates:(t.incompleteCandidates||[]).slice(0,200),examples,diagnosticDecisions,diagnosticDecisionsLimit:null,observedCount:t.observedCount||0,discoveredCount:t.discoveredCount??null,erpReadyCount:t.erpReadyCount??null,labelHitCount:t.labelHitCount??null,pendingCount:t.pendingCount||0,unresolvedErpCount:Number(t.unresolvedErpCount??t.pendingCount??0),unresolvedErpSkus:unresolvedList,pendingByPage:pendingByPageSummary,qualifiedCount:t.qualifiedCount||0,waitReason:waitLabels[t.waitReason]||null,lastDiscoveryAt:t.lastDiscoveryAt||null,lastErpReadyAt:t.lastErpReadyAt||null,lastLabelHitAt:t.lastLabelHitAt||null,lastAcceptedAt:t.lastAcceptedAt||null,unknownDiscoveredCount:counts.unknown||0};
+            return {key:t.sellerKey,status:t.status,pagePriceStatus:t.pagePriceStatus||null,removedFromQueue:t.removedFromQueue===true,counts,funnel:summarizeTaskFunnel(source,t),timing:t.timing||{pageLoadingMs:0,labelWaitMs:0,activeReadMs:0},incompleteCandidateCount:(t.incompleteCandidates||[]).length,incompleteCandidates:(t.incompleteCandidates||[]).slice(0,200),examples,diagnosticDecisions,diagnosticDecisionsLimit:null,observedCount:t.observedCount||0,discoveredCount:t.discoveredCount??null,erpReadyCount:t.erpReadyCount??null,labelHitCount:t.labelHitCount??null,pendingCount:t.pendingCount||0,unresolvedErpCount:Number(t.unresolvedErpCount??t.pendingCount??0),unresolvedErpSkus:unresolvedList,pendingByPage:pendingByPageSummary,qualifiedCount:t.qualifiedCount||0,waitReason:waitLabels[t.waitReason]||null,lastDiscoveryAt:t.lastDiscoveryAt||null,lastErpReadyAt:t.lastErpReadyAt||null,lastLabelHitAt:t.lastLabelHitAt||null,lastAcceptedAt:t.lastAcceptedAt||null,unknownDiscoveredCount:counts.unknown||0};
           });
           const browser=source===batch&&source.status==='running'?await browserSnapshot(source):source.diagnosticBrowser||null;
           const totals={};for(const task of tasks)for(const [key,count] of Object.entries(task.counts))totals[key]=(totals[key]||0)+count;
           const batchFunnel=summarizeBatchFunnel(source);
-          return {ok:true,diagnostic:{schemaVersion:1,version:'1.84',extensionVersion:chrome.runtime?.getManifest?.().version||'0.7.2',generatedAt:now(),batchId:source.id,funnel:batchFunnel,currentPageMetrics:source.currentPageMetrics?{at:source.currentPageMetrics.at||null,taskKey:String(source.currentPageMetrics.taskKey||''),pageUrl:String(source.currentPageMetrics.pageUrl||''),trigger:'scanning',newSkus:Number.isSafeInteger(source.currentPageMetrics.newSkus)?source.currentPageMetrics.newSkus:null,repeatSkus:Number.isSafeInteger(source.currentPageMetrics.repeatSkus)?source.currentPageMetrics.repeatSkus:null,discoveredSkus:Number.isSafeInteger(source.currentPageMetrics.discoveredSkus)?source.currentPageMetrics.discoveredSkus:null,newChecked:Number.isSafeInteger(source.currentPageMetrics.newChecked)?source.currentPageMetrics.newChecked:null,pendingSkus:Number.isSafeInteger(source.currentPageMetrics.pendingSkus)?source.currentPageMetrics.pendingSkus:null,scrolls:Number.isSafeInteger(source.currentPageMetrics.scrolls)?source.currentPageMetrics.scrolls:null,heapUsedMb:Number.isFinite(source.currentPageMetrics.heapUsedMb)?source.currentPageMetrics.heapUsedMb:null,heapLimitMb:Number.isFinite(source.currentPageMetrics.heapLimitMb)?source.currentPageMetrics.heapLimitMb:null,elapsedMs:Number.isSafeInteger(source.currentPageMetrics.elapsedMs)?source.currentPageMetrics.elapsedMs:null}:null,pageMetrics:(Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100).map(x=>({at:x.at||null,taskKey:String(x.taskKey||''),pageUrl:String(x.pageUrl||''),trigger:['native_next','stable_bottom_next','memory_pressure','repeat_boundary','catalog_end','unconfirmed_boundary','scanning'].includes(x.trigger)?x.trigger:'unknown',newSkus:Number.isSafeInteger(x.newSkus)?x.newSkus:null,repeatSkus:Number.isSafeInteger(x.repeatSkus)?x.repeatSkus:null,discoveredSkus:Number.isSafeInteger(x.discoveredSkus)?x.discoveredSkus:null,newChecked:Number.isSafeInteger(x.newChecked)?x.newChecked:null,pendingSkus:Number.isSafeInteger(x.pendingSkus)?x.pendingSkus:null,scrolls:Number.isSafeInteger(x.scrolls)?x.scrolls:null,heapUsedMb:Number.isFinite(x.heapUsedMb)?x.heapUsedMb:null,heapLimitMb:Number.isFinite(x.heapLimitMb)?x.heapLimitMb:null,elapsedMs:Number.isSafeInteger(x.elapsedMs)?x.elapsedMs:null})):[]),pageMetricSummary:(()=>{const p=Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100):[];return {pages:p.length,newSkus:p.reduce((n,x)=>n+(Number(x.newSkus)||0),0),repeatSkus:p.reduce((n,x)=>n+(Number(x.repeatSkus)||0),0),recycles:p.filter(x=>x.trigger==='memory_pressure').length}})(),status:source.status,currentIndex:source.currentIndex,noNewSkuMinutes:computeNoNewSkuMinutes(source,currentStore(source)),unresolvedErpCount:batchUnresolvedErpCount(source),options:{targetCount:source.options?.targetCount,minPrice:source.options?.minPrice,maxPrice:source.options?.maxPrice,...(source.options?.minPriceRub!=null||source.options?.maxPriceRub!=null?{minPriceRub:source.options?.minPriceRub??null,maxPriceRub:source.options?.maxPriceRub??null}:{}),...(pagePriceRangeOf(source.options)||{})},experimentEnabled:source.backgroundExperiment===true,activityStatus:source.activityStatus||null,pageMode:source.pageMode||null,recentWaitReason:source.recentWaitReason||null,counters:{storeCount:tasks.length,observedCount:tasks.reduce((n,t)=>n+t.observedCount,0),discoveredCount:tasks.reduce((n,t)=>n+(t.discoveredCount||0),0),erpReadyCount:tasks.reduce((n,t)=>n+(t.erpReadyCount||0),0),labelHitCount:tasks.reduce((n,t)=>n+(t.labelHitCount||0),0),acceptedCount:(source.qualifiedSkuIds||[]).length,unresolvedErpCount:batchUnresolvedErpCount(source),unknownLegacyCount:totals.unknown||0,decisions:totals},lastProgressAt:source.lastProgressAt||null,lastNewSkuAt:source.lastNewSkuAt||null,lastDiscoveryAt:source.lastDiscoveryAt||null,lastErpReadyAt:source.lastErpReadyAt||null,lastLabelHitAt:source.lastLabelHitAt||null,lastAcceptedAt:source.lastAcceptedAt||null,tasks,browser,events:(source.diagnosticEvents||[]).slice(-120)}};
+          return {ok:true,diagnostic:{schemaVersion:1,version:'1.85',extensionVersion:chrome.runtime?.getManifest?.().version||'0.7.3',generatedAt:now(),batchId:source.id,funnel:batchFunnel,timing:source.timing||{pageLoadingMs:0,labelWaitMs:0,activeReadMs:0},network:source===batch?networkSnapshot(source.tabId):(source.networkStats||null),currentPageMetrics:source.currentPageMetrics?{at:source.currentPageMetrics.at||null,taskKey:String(source.currentPageMetrics.taskKey||''),pageUrl:String(source.currentPageMetrics.pageUrl||''),trigger:'scanning',newSkus:Number.isSafeInteger(source.currentPageMetrics.newSkus)?source.currentPageMetrics.newSkus:null,repeatSkus:Number.isSafeInteger(source.currentPageMetrics.repeatSkus)?source.currentPageMetrics.repeatSkus:null,discoveredSkus:Number.isSafeInteger(source.currentPageMetrics.discoveredSkus)?source.currentPageMetrics.discoveredSkus:null,newChecked:Number.isSafeInteger(source.currentPageMetrics.newChecked)?source.currentPageMetrics.newChecked:null,pendingSkus:Number.isSafeInteger(source.currentPageMetrics.pendingSkus)?source.currentPageMetrics.pendingSkus:null,scrolls:Number.isSafeInteger(source.currentPageMetrics.scrolls)?source.currentPageMetrics.scrolls:null,heapUsedMb:Number.isFinite(source.currentPageMetrics.heapUsedMb)?source.currentPageMetrics.heapUsedMb:null,heapLimitMb:Number.isFinite(source.currentPageMetrics.heapLimitMb)?source.currentPageMetrics.heapLimitMb:null,elapsedMs:Number.isSafeInteger(source.currentPageMetrics.elapsedMs)?source.currentPageMetrics.elapsedMs:null}:null,pageMetrics:(Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100).map(x=>({at:x.at||null,taskKey:String(x.taskKey||''),pageUrl:String(x.pageUrl||''),trigger:['native_next','stable_bottom_next','memory_pressure','repeat_boundary','catalog_end','unconfirmed_boundary','scanning'].includes(x.trigger)?x.trigger:'unknown',newSkus:Number.isSafeInteger(x.newSkus)?x.newSkus:null,repeatSkus:Number.isSafeInteger(x.repeatSkus)?x.repeatSkus:null,discoveredSkus:Number.isSafeInteger(x.discoveredSkus)?x.discoveredSkus:null,newChecked:Number.isSafeInteger(x.newChecked)?x.newChecked:null,pendingSkus:Number.isSafeInteger(x.pendingSkus)?x.pendingSkus:null,scrolls:Number.isSafeInteger(x.scrolls)?x.scrolls:null,heapUsedMb:Number.isFinite(x.heapUsedMb)?x.heapUsedMb:null,heapLimitMb:Number.isFinite(x.heapLimitMb)?x.heapLimitMb:null,elapsedMs:Number.isSafeInteger(x.elapsedMs)?x.elapsedMs:null})):[]),pageMetricSummary:(()=>{const p=Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100):[];return {pages:p.length,newSkus:p.reduce((n,x)=>n+(Number(x.newSkus)||0),0),repeatSkus:p.reduce((n,x)=>n+(Number(x.repeatSkus)||0),0),recycles:p.filter(x=>x.trigger==='memory_pressure').length}})(),status:source.status,currentIndex:source.currentIndex,noNewSkuMinutes:computeNoNewSkuMinutes(source,currentStore(source)),unresolvedErpCount:batchUnresolvedErpCount(source),options:{targetCount:source.options?.targetCount,minPrice:source.options?.minPrice,maxPrice:source.options?.maxPrice,...(source.options?.minPriceRub!=null||source.options?.maxPriceRub!=null?{minPriceRub:source.options?.minPriceRub??null,maxPriceRub:source.options?.maxPriceRub??null}:{}),...(pagePriceRangeOf(source.options)||{})},experimentEnabled:source.backgroundExperiment===true,activityStatus:source.activityStatus||null,pageMode:source.pageMode||null,recentWaitReason:source.recentWaitReason||null,counters:{storeCount:tasks.length,observedCount:tasks.reduce((n,t)=>n+t.observedCount,0),discoveredCount:tasks.reduce((n,t)=>n+(t.discoveredCount||0),0),erpReadyCount:tasks.reduce((n,t)=>n+(t.erpReadyCount||0),0),labelHitCount:tasks.reduce((n,t)=>n+(t.labelHitCount||0),0),acceptedCount:(source.qualifiedSkuIds||[]).length,unresolvedErpCount:batchUnresolvedErpCount(source),unknownLegacyCount:totals.unknown||0,decisions:totals},lastProgressAt:source.lastProgressAt||null,lastNewSkuAt:source.lastNewSkuAt||null,lastDiscoveryAt:source.lastDiscoveryAt||null,lastErpReadyAt:source.lastErpReadyAt||null,lastLabelHitAt:source.lastLabelHitAt||null,lastAcceptedAt:source.lastAcceptedAt||null,tasks,browser,events:(source.diagnosticEvents||[]).slice(-120)}};
         }
         case "categoryDeleteBatch": {
           const id=String(m.batchId||"");
@@ -1469,6 +1592,8 @@
     });
   }
   async function onRemoved(tabId) {
+    tabTraffic.delete(tabId);
+    for (const [reqId, item] of inflightRequests) if (item.tabId === tabId) inflightRequests.delete(reqId);
     return queue(async () => { const batch = await read(); if (!batch) return; if (batch.retiringTabId === tabId) { await releaseFocusExperiment(tabId); await releaseTab(tabId); delete batch.retiringTabId; delete batch.retiringTabWasActive; delete batch.retiringWaitCount; await save(batch); return; } if (batch.tabId !== tabId) return; await releaseFocusExperiment(tabId);await releaseTab(tabId);if(batch.status !== "running")return;diagnosticEvent(batch,'tab_closed');batch.status = "paused"; batch.tabId = null; batch.message = "类目任务标签页已关闭，已暂停"; await save(batch); });
   }
   chrome.debugger?.onDetach?.addListener?.((source) => {

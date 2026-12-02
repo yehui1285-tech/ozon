@@ -561,6 +561,37 @@ function render(batch, archive = history, tasks = savedTasks, nextCloudSync = cl
         `<span class="funnel-chip">价格排除 <b>${f.priceOutside}</b></span>`,
         `<span class="funnel-chip ${f.incompleteFields > 0 ? 'warn' : ''}">字段待补全 <b>${f.incompleteFields}</b></span>`,
       ].join('');
+      const effBar = $('efficiencyBar');
+      if (effBar) {
+        const timing = batch.timing || { pageLoadingMs: 0, labelWaitMs: 0, activeReadMs: 0 };
+        const totalMs = (Number(timing.pageLoadingMs) || 0) + (Number(timing.labelWaitMs) || 0) + (Number(timing.activeReadMs) || 0);
+        const net = batch.networkStats || null;
+        if (totalMs > 0 || net?.available) {
+          const fmtSec = (ms) => `${Math.round((Number(ms) || 0) / 1000)}s`;
+          const pct = (ms) => totalMs > 0 ? ` (${Math.round(((Number(ms) || 0) / totalMs) * 100)}%)` : '';
+          const netWarn = Boolean(net?.rateLimited || (Number(net?.http429) || 0) > 0 || (Number(net?.http403) || 0) > 0);
+          const netText = !net?.available
+            ? '网络监测未启用'
+            : net.rateLimited
+              ? `429 限流退避中（累计 ${net.http429} 次）`
+              : (net.http429 || 0) > 0 || (net.http403 || 0) > 0
+                ? `网络异常 · 429:${net.http429 || 0} / 403:${net.http403 || 0}`
+                : (net.inFlight || 0) > 0
+                  ? `列表请求在途 ${net.inFlight}`
+                  : `网络正常 · 已完成 ${net.completed || 0}`;
+          effBar.hidden = false;
+          effBar.innerHTML = [
+            `<span class="eff-chip">有效采集 <b>${fmtSec(timing.activeReadMs)}</b>${pct(timing.activeReadMs)}</span>`,
+            `<span class="eff-sep">·</span>`,
+            `<span class="eff-chip">等待标签 <b>${fmtSec(timing.labelWaitMs)}</b>${pct(timing.labelWaitMs)}</span>`,
+            `<span class="eff-sep">·</span>`,
+            `<span class="eff-chip">页面加载 <b>${fmtSec(timing.pageLoadingMs)}</b>${pct(timing.pageLoadingMs)}</span>`,
+            `<span class="eff-net ${netWarn ? 'warn' : ''}">${esc(netText)}</span>`,
+          ].join('');
+        } else {
+          effBar.hidden = true;
+        }
+      }
       const incompleteItems = stores.flatMap(t => (t.incompleteCandidates || []).map(item => ({ ...item, categoryTitle: t.name || t.label || t.sellerKey })));
       const incompleteBox = $('incompleteBox'), incompleteTitle = $('incompleteTitle'), incompleteList = $('incompleteList');
       if (incompleteBox && incompleteTitle && incompleteList) {

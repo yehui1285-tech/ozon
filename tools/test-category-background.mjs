@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.7.2',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.7.3',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -966,7 +966,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.7.2');
+assert.equal(hudSample.hud.version, '0.7.3');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);
@@ -1334,4 +1334,20 @@ assert.equal(batch.funnel.incompleteFields, 0);
 const funnelDiag = (await runner.handle({ type: 'categoryDiagnostic', batchId: batch.id })).diagnostic;
 assert.equal(funnelDiag.funnel.labelHit, 4);
 assert.equal(funnelDiag.funnel.added, 2);
+
+// V1.85: Timing breakdown accumulates per task/batch and exports along with network status snapshot.
+const timingAck = await runner.handle({
+  type: 'categorySample',
+  batchId: batch.id,
+  attemptId: batch.attemptId,
+  categoryUrl: funnelPage,
+  observedSkus: [],
+  timingDelta: { pageLoadingMs: 1200, labelWaitMs: 3500, activeReadMs: 8400 },
+}, { tab: { id: batch.tabId, url: funnelPage } });
+assert.equal(typeof timingAck.network?.available, 'boolean', 'categorySample returns network status snapshot');
+const timingDiag = (await runner.handle({ type: 'categoryDiagnostic', batchId: batch.id })).diagnostic;
+assert.equal(timingDiag.timing.pageLoadingMs, 1200);
+assert.equal(timingDiag.timing.labelWaitMs, 3500);
+assert.equal(timingDiag.timing.activeReadMs, 8400);
+assert.equal(typeof timingDiag.network?.available, 'boolean', 'diagnostic exports network status');
 console.log("category background runner tests passed");

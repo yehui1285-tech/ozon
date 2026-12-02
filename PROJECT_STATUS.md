@@ -1,9 +1,16 @@
 # Ozon 当前状态
 
-更新时间：2026-12-02（V1.84 / v0.7.2 双版已构建，工作台已上线 Revision 113，登录后版本号和实际下载包 SHA-256 已核验；无新增 D1 迁移；同类目同价格区间与 OzonPicker 真机对照验收待执行）。
+更新时间：2026-12-02（V1.85 / v0.7.3 双版已构建，Ozon 全量测试与工作台 276 项单测及生产构建通过，工作台本地提交 `b3e6a7e` 待部署上线；无新增 D1 迁移；真实浏览器效率与网络监测待实测验收）。
 用途：新对话快速续接。详细过程按需查 [CHANGELOG](CHANGELOG.md) 和 [历史入口](docs/history/README.md)，不把历史待办当作当前任务。
 
 ## 当前版本与结论
+
+- V1.85 / 0.7.3（类目扫描效率、只读网络状态监测与分环节耗时统计；工作台源码 `b3e6a7eaeaa70930994976f0d5ae648a1f044b8a`，待线上部署；无新增 D1 迁移）：
+  - **小步预加载（锚点限幅）**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 在前台仅等待 3 秒无标稳定确认时，允许提前向下滚动 `0.40` 屏露出下一排商品触发毛子 ERP 预加载，同时以最早未判定位置锚点限幅最多领先 `0.75` 屏，不滚飞也不傻等整屏。
+  - **只读 `webRequest` 网络监测**：[manifest.json](ozon-erp-collector-extension/manifest.json) 声明只读 `webRequest` 权限（不引入 `debugger`），[category-background.js](ozon-erp-collector-extension/category-background.js) 按标签页聚合观测 Ozon 列表接口（`composer-api` / `entrypoint-api`）在途请求数（`inFlight`）、HTTP 429/403 及 `Retry-After` 头（不存响应体/Cookie/URL 参数）；遇到 429 时自动退避等待并提示限流，页底存在在途请求时不误判到底。
+  - **分环节耗时统计与管理页展示**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 统计 `pageLoadingMs`、`labelWaitMs`、`activeReadMs` 并上报至 `task.timing` / `batch.timing`；管理页 [category.html](ozon-erp-collector-extension/category.html) / [category.js](ozon-erp-collector-extension/category.js) 在 `#efficiencyBar` 展示耗时占比与网络状态徽章，JSON 诊断同步导出 `timing` 与 `network`。
+  - **连续已查屏加速追赶**：续扫或重开页连续 `>= 2` 屏全为已查且无待复查 SKU 时，将 `fastSkip` 步幅从 `0.75` 屏平滑提速至 `0.95` 屏、间隔从 `700ms` 缩至 `450ms`，遇到任意未查或待复查商品立即恢复常速。
+  - 双版 SHA-256：工作台扩展 `D2F873517CDDDC32B620CF35A020BDC79156C516FDC1320D90EB89F906CBB65B`；独立版 `E2691D77C0408963FC62A785BAFF48DE3D9FC31BF302D4E33F8F4EED7B652D39`。Ozon 全量 `npm test`、`tools/build-release.ps1`、工作台共享核心锁、`tsc --noEmit`、276 项单测及生产构建通过。回滚备份 `_备份_20261202_v185_efficiency_and_network_before`（已轮换移除最旧的 V180 备份，保留最新 5 份）。
 
 - V1.84 / 0.7.2（类目红标识别准确率升级与筛选漏斗；工作台源码 `3c73638e9271e5bcbeb3dd033bf81ff5cac2eb16`，线上 Revision 113，部署 `appgdep_6b0f70c0591c8191ad5127a3be08bb77`；无新增 D1 迁移）：
   - **红标双引擎识别 + Shadow DOM / 相邻面板兼容**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 保留既有文字匹配，同时引入 HSV 红色背景色（`alpha >= 0.75`、`delta/max >= 0.45`、`hue <= 20 || hue >= 345`）与 `选品标签` 同行几何对齐校验，支持穿透 `maozierp-ui` 的 `shadowRoot` 及 SKU 唯一匹配的紧邻 ERP 面板；排除浅粉/非红底及显式负向文案（`不符合要求/未通过`等）。

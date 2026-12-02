@@ -458,7 +458,7 @@ const observedFiller = card('89010', 'seen-filler', '符合要求');
 const deepRedCard = screenshotCard('89011', 'deep-red');
 const shallowOnlyList = makeEl({ widget: 'tileGridDesktop', children: [observedFiller] });
 const deepHitList = makeEl({ widget: 'tileGridDesktop', children: [observedFiller, deepRedCard] });
-bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [bg.scrollY >= 30000 ? deepHitList : shallowOnlyList] : [];
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [bg.scrollY >= 38000 ? deepHitList : shallowOnlyList] : [];
 backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'revisit-deep', categoryUrl: bg.location.href, observedSkus: ['89010'], settledPositiveSkus: ['89010'], pendingSkus: ['89011'], revisitPendingOnly: true }, {}, () => {});
 await new Promise(setImmediate);
 assert.equal(deepSteps[0], 600, 'revisit uses 0.75x fastSkip on observed-only viewports without target pending');
@@ -1123,5 +1123,54 @@ assert.ok(scrollHistory.includes(800), 'reaching bottom triggers a 400px upward 
 backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'bottom-recheck-1' }, {}, () => {});
 bg.scrollTo = prevScrollTo;
 bg.scrollBy = prevScrollBy;
+
+// V1.85: Lookahead scroll (0.4 viewport step bounded by 0.75 viewport lead), 429 backoff, and accelerated fastSkip catch-up.
+reported.length = 0; timers.clear(); bg.scrollY = 0; bg.innerHeight = 800; bg.document.hidden = false;
+bg.document.documentElement.scrollHeight = 100000;
+const lookaheadSteps = [];
+const prevScrollBy2 = bg.scrollBy;
+bg.scrollBy = (_x, y) => { lookaheadSteps.push(y); bg.scrollY += y; };
+bg.chrome.runtime.sendMessage = (m, cb) => { reported.push(m); cb({ ok: true }); };
+const lookaheadList = makeEl({ widget: 'tileGridDesktop', children: [card('850001', 'wait-red-1', '待观察')] });
+bg.location.href = 'https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?category=8678';
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [lookaheadList] : [];
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'v185-lookahead', categoryUrl: bg.location.href }, {}, () => {});
+await new Promise(setImmediate);
+assert.equal(lookaheadSteps.length, 1, 'lookahead scrolls 0.4 viewport while waiting on 3s no-label window');
+assert.equal(lookaheadSteps[0], 320);
+fakeNow += 600; wake('v185-lookahead'); await new Promise(setImmediate);
+assert.equal(lookaheadSteps.length, 2, 'second lookahead step still within 0.75 viewport lead');
+fakeNow += 600; wake('v185-lookahead'); await new Promise(setImmediate);
+assert.equal(lookaheadSteps.length, 2, 'lookahead stops once 0.75 viewport lead anchor bound is reached');
+backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'v185-lookahead' }, {}, () => {});
+
+// V1.85: 429 rate-limit response triggers backoff without scrolling.
+reported.length = 0; timers.clear(); bg.scrollY = 0;
+const backoffSteps = [];
+bg.scrollBy = (_x, y) => { backoffSteps.push(y); bg.scrollY += y; };
+bg.chrome.runtime.sendMessage = (m, cb) => { reported.push(m); cb({ ok: true, network: { available: true, inFlight: 0, http429: 1, retryAfterMs: 6000, rateLimited: true } }); };
+const readyList = makeEl({ widget: 'tileGridDesktop', children: [card('850002', 'ok-item', '选品标签： 不符合要求')] });
+bg.document.querySelectorAll = s => s.includes('tileGridDesktop') ? [readyList] : [];
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'v185-429', categoryUrl: bg.location.href }, {}, () => {});
+await new Promise(setImmediate);
+assert.equal(backoffSteps.length, 0, '429 rate-limited response pauses scrolling');
+assert.equal([...timers.values()].at(-1)?.ms, 6000, '429 backoff honors Retry-After duration');
+backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'v185-429' }, {}, () => {});
+
+// V1.85: Consecutive observed-only screens accelerate fastSkip from 0.75/700ms to 0.95/450ms and report timingDelta.
+reported.length = 0; timers.clear(); bg.scrollY = 0;
+const catchupSteps = [];
+bg.scrollBy = (_x, y) => { catchupSteps.push(y); bg.scrollY += y; };
+bg.chrome.runtime.sendMessage = (m, cb) => { reported.push(m); cb({ ok: true, network: { available: true, inFlight: 0, rateLimited: false } }); };
+backgroundListener({ type: 'categoryScanStart', batchId: 'hidden-b', attemptId: 'v185-catchup', categoryUrl: bg.location.href, observedSkus: ['850002'] }, {}, () => {});
+await new Promise(setImmediate);
+assert.equal(catchupSteps[0], 600, 'first observed-only screen uses standard 0.75 fastSkip');
+assert.equal([...timers.values()].at(-1)?.ms, 700);
+fakeNow += 800; wake('v185-catchup'); await new Promise(setImmediate);
+assert.equal(catchupSteps[1], 760, 'second consecutive observed-only screen accelerates to 0.95 viewport');
+assert.equal([...timers.values()].at(-1)?.ms, 450, 'accelerated catch-up shortens settle interval to 450ms');
+assert.ok(reported.some(m => m.type === 'categorySample' && m.timingDelta && m.timingDelta.activeReadMs > 0), 'scanner reports timingDelta breakdown');
+backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'v185-catchup' }, {}, () => {});
+bg.scrollBy = prevScrollBy2;
 
 console.log('category scanner real-core synthetic DOM tests passed');
