@@ -1184,6 +1184,16 @@ fakeNow += 800; wake('v185-catchup'); await new Promise(setImmediate);
 assert.equal(catchupSteps[1], 760, 'second consecutive observed-only screen accelerates to 0.95 viewport');
 assert.equal([...timers.values()].at(-1)?.ms, 450, 'accelerated catch-up shortens settle interval to 450ms');
 assert.ok(reported.some(m => m.type === 'categorySample' && m.timingDelta && m.timingDelta.activeReadMs > 0), 'scanner reports timingDelta breakdown');
+// V1.90: categorySample also emits read-only perfDelta (readCardsMs/Count/MaxMs, pruneMs, prevSampleRttMs on subsequent samples).
+const perfSamples = reported.filter(m => m.type === 'categorySample' && m.perfDelta);
+assert.ok(perfSamples.length >= 2, 'scanner reports perfDelta on samples');
+for (const s of perfSamples) {
+  assert.ok(Number.isFinite(s.perfDelta.readCardsMs) && s.perfDelta.readCardsMs >= 0);
+  assert.ok(Number.isInteger(s.perfDelta.readCardsCount) && s.perfDelta.readCardsCount >= 1);
+  assert.ok(Number.isFinite(s.perfDelta.readCardsMaxMs) && s.perfDelta.readCardsMaxMs >= 0);
+  assert.ok(Number.isFinite(s.perfDelta.pruneMs) && s.perfDelta.pruneMs >= 0);
+}
+assert.ok(Number.isFinite(perfSamples[1].perfDelta.prevSampleRttMs) && perfSamples[1].perfDelta.prevSampleRttMs >= 0, 'subsequent sample reports prior sendMessage RTT');
 backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: 'v185-catchup' }, {}, () => {});
 bg.scrollBy = prevScrollBy2;
 

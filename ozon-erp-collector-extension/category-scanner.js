@@ -910,6 +910,23 @@
     const timingDelta={pageLoadingMs:0,labelWaitMs:0,activeReadMs:0};
     const recordTiming=(key)=>{const nowTs=Date.now();const dt=Math.min(60000,Math.max(0,nowTs-lastPhaseTickAt));lastPhaseTickAt=nowTs;if(dt>0&&key in timingDelta)timingDelta[key]+=dt;};
     const consumeTiming=()=>{const snap={...timingDelta};timingDelta.pageLoadingMs=0;timingDelta.labelWaitMs=0;timingDelta.activeReadMs=0;return (snap.pageLoadingMs||snap.labelWaitMs||snap.activeReadMs)?snap:null;};
+    const perfNow=()=>typeof globalScope.performance?.now==='function'?globalScope.performance.now():Date.now();
+    let pendingReadCardsMs=0,pendingReadCardsCount=0,pendingReadCardsMaxMs=0,pendingPruneMs=0,pendingPruneCount=0,pendingPruneMaxMs=0,lastSampleRttMs=null;
+    const consumePerfDelta=()=>{
+      if(!pendingReadCardsCount&&!pendingPruneCount&&lastSampleRttMs===null)return null;
+      const snap={
+        readCardsMs:Math.round(pendingReadCardsMs*10)/10,
+        readCardsCount:pendingReadCardsCount,
+        readCardsMaxMs:Math.round(pendingReadCardsMaxMs*10)/10,
+        pruneMs:Math.round(pendingPruneMs*10)/10,
+        pruneCount:pendingPruneCount,
+        pruneMaxMs:Math.round(pendingPruneMaxMs*10)/10,
+        ...(lastSampleRttMs!==null?{prevSampleRttMs:Math.round(lastSampleRttMs*10)/10}:{}),
+      };
+      pendingReadCardsMs=0;pendingReadCardsCount=0;pendingReadCardsMaxMs=0;
+      pendingPruneMs=0;pendingPruneCount=0;pendingPruneMaxMs=0;
+      return snap;
+    };
     const rubRange=resolvedPagePriceRange(msg.options);let pagePriceConfirmed=!rubRange,pricePolls=0;
     const wait=ms=>waitForRun(run,ms);
     const settle=()=>hidden()?BACKGROUND_SETTLE_MS:FOREGROUND_SETTLE_MS;
@@ -940,7 +957,10 @@
         await wait(pageHidden?BACKGROUND_RETRY_MS:LIST_WAIT_MS);sample--;continue;
       }
       ambiguousPolls=0;
+      const readStartedAt=perfNow();
       const result=reader.read(url,msg.options||{},list,observed,settledPositiveSkus,knownLabelSkus,{sinceBySku:noLabelWaitSinceBySku,waitMs:pageHidden?BACKGROUND_NO_LABEL_STABLE_WAIT_MS:NO_LABEL_STABLE_WAIT_MS,now:()=>Date.now()});
+      const readElapsedMs=Math.max(0,perfNow()-readStartedAt);
+      pendingReadCardsMs+=readElapsedMs;pendingReadCardsCount++;if(readElapsedMs>pendingReadCardsMaxMs)pendingReadCardsMaxMs=readElapsedMs;
       const endMarker = list?.querySelector?.('[data-testid*="no-more"], [data-testid="end-of-list"], [data-testid="catalog-list-end"]');
       if(!list||(!result.available&&!visible(endMarker))){
         if(noListPolls>=LIST_WAIT_POLLS&&!pageHidden)return done(msg,false,'catalog_list_unavailable','','',[...pending]);
@@ -1012,7 +1032,10 @@
       let ack=lastAck||{ok:true,hud:hudState||{}};
       if(shouldSendSample){
         const pendingTiming=consumeTiming();
-        ack = await new Promise((resolve) => globalScope.chrome.runtime.sendMessage({ type: 'categorySample', batchId: msg.batchId, attemptId: msg.attemptId, categoryUrl: url,categoryName,products,incompleteCandidates:deltaIncomplete,observedSkus: deltaObserved,reopenedSkus,discoverSkus:deltaDiscover,erpReadySkus:deltaErpReady,labelHitSkus:deltaLabelHit,pendingSkus:[...pending],pendingCount:pending.size,skuDecisions:deltaDecisions,currentPageMetrics:pageMetrics('scanning',heap),...(pendingTiming?{timingDelta:pendingTiming}:{}),compactAck:true,...(rubRange?{pagePriceConfirmed}:{}),...pageState() }, (response) => resolve(response || {})));
+        const pendingPerf=consumePerfDelta();
+        const sampleSendStartedAt=perfNow();
+        ack = await new Promise((resolve) => globalScope.chrome.runtime.sendMessage({ type: 'categorySample', batchId: msg.batchId, attemptId: msg.attemptId, categoryUrl: url,categoryName,products,incompleteCandidates:deltaIncomplete,observedSkus: deltaObserved,reopenedSkus,discoverSkus:deltaDiscover,erpReadySkus:deltaErpReady,labelHitSkus:deltaLabelHit,pendingSkus:[...pending],pendingCount:pending.size,skuDecisions:deltaDecisions,currentPageMetrics:pageMetrics('scanning',heap),...(pendingTiming?{timingDelta:pendingTiming}:{}),...(pendingPerf?{perfDelta:pendingPerf}:{}),compactAck:true,...(rubRange?{pagePriceConfirmed}:{}),...pageState() }, (response) => resolve(response || {})));
+        lastSampleRttMs=Math.max(0,perfNow()-sampleSendStartedAt);
         if(activeRun!==run)return;
         if (ack.ok !== true) return done(msg, false, 'sample_not_persisted','','',[...pending]);
         mergeSkuOutcomes(ack.skuOutcomes);
@@ -1079,7 +1102,10 @@
       lookaheadBaseScrollY=null;
       // Negative decisions are revisitable while the page is alive. Do not
       // hide their DOM before late ERP badges have a chance to materialize.
+      const pruneStartedAt=perfNow();
       pruneScrolledCards(list, settledPositiveSkus, pending);
+      const pruneElapsedMs=Math.max(0,perfNow()-pruneStartedAt);
+      pendingPruneMs+=pruneElapsedMs;pendingPruneCount++;if(pruneElapsedMs>pendingPruneMaxMs)pendingPruneMaxMs=pruneElapsedMs;
       const height = globalScope.document.documentElement?.scrollHeight || 0;
       if (height > lastHeight && lastHeight > 0) bottomRecheckDoneHeight = -1;
       const atBottom = globalScope.innerHeight + globalScope.scrollY >= height - 8;

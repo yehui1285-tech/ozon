@@ -1,5 +1,22 @@
 # CHANGELOG.md - Ozon 项目续接记录
 
+## 2026-12-02 - V1.90 / 0.7.8 类目扫描只读性能诊断埋点（工作台 `V1.90` 本地提交待部署，双版 `0.7.8` 已构建）
+
+- 变更背景与目标：
+  - 为实测定位长时类目扫描阶段真实耗时分布、批次数据体积增长及扫描后期性能衰减，在不改变任何滚动步长、等待时长、红标判定、分页翻页、内存回收与存储落盘频率的前提下，双线新增纯只读性能诊断指标（零 D1 迁移）。（另记：`V1.89` `21da356` 已由 Codex 发布为工作台线上 Revision 117）。
+- 关键改动（工作台 `V1.90` + 扩展 + 独立分享版 `0.7.8`）：
+  - **采集器页内解析埋点**：`category-scanner.js` 使用 `performance.now()` 测量 `reader.read`（`readCardsMs`/`readCardsCount`/`readCardsMaxMs`）、`pruneScrolledCards`（`pruneMs`/`pruneCount`/`pruneMaxMs`）与上次采样发送往返 `prevSampleRttMs`，随 `categorySample.perfDelta` 上报。
+  - **后台有界聚合与后期衰减对比**：`category-background.js` 在 `categorySample` 聚合 `sampleTotal`、`save`（覆盖 `save(batch)` / `advance(batch)`）、`idbLookup`、`cloudLookup`、`readCards`、`prune`、`sampleRtt` 与节流 `batchBytes`；引入内存覆盖层 `pendingPerfOverlay`（零额外存储写入，切页/暂停/停止前自动落盘），并维护最多 `40` 个趋势里程碑（固定保留前 `5` 个早段基准 + 最近 `35` 个里程碑），导出 `decayComparison` 对比早/后期窗口均值与体积；`categoryDiagnostic` 升级 `version: '1.90'`、`extensionVersion: '0.7.8'` 并输出整批与逐类目 `perf`。
+  - **管理页实时展示**：`category.js` 与 `category.css` 在 `#efficiencyBar` 下方新增 `.eff-perf-line`，并于 `#diagnosticOverview` 摘要输出单次/写入/解析均值与峰值及批次体积。
+  - **版本与测试**：`0.7.7 → 0.7.8` / `V1.89 → V1.90`；`tools/test-category-scanner.mjs` 新增 `perfDelta` 字段校验，`tools/test-category-background.mjs` 新增 52 轮采样、`batchBytes`、有界 40 点趋势（保留早段 50 SKU 基准）及 `decayComparison` 回归。
+- 验证结果：
+  - `powershell -ExecutionPolicy Bypass -File tools\build-release.ps1`（统一 `26/26` 测试 `31.13s` + 语法/哈希/版本/备份检查 + 41 独立文件）、`git checkout -- local-crop-tool.zip`、`sync-workbench-core.mjs --check` 全数通过；独立分享版含 `0.7.8`、`perfDelta`、`summarizePerf`、`eff-perf-line` 且零工作台域/凭证泄漏。
+  - 工作台 `433f3ee87c0491d70fc6712f3ab2cf49e71b1085`：`npm run check:ozon-shared`、`npx tsc --noEmit`、`node scripts/check-release-version.mjs 21da35689892e3c7ec3c492dc9afa823fcde5842`（`V1.89 → V1.90`）、`node --test tests/*.test.mjs`（`280 / 280` 通过）、`npm.cmd run build` 全数通过；无新增 D1 迁移。
+  - 双版扩展 ZIP SHA-256：
+    - `ozon-erp-collector-extension.zip`（与工作台 `lib/ozon/extension-zip.txt` 一致）：`5EBD70A749D3076AC33D00C6590019711797AD23F48E9977F76571DBFC64901F`
+    - `ozon-standalone-extension.zip`：`EF1D7C9D28BF879FEA58C3618D93E87DE17CB3DBA0F18B77A6F3AA1E88D4446D`
+  - 回滚备份：`_备份_20261202_v190_scan_perf_diagnostics_before`（轮换移除最旧的 V1.86 备份，常规 `_备份_*` 保持 5 个）。
+
 ## 2026-12-02 - 阶段 1 工程整理（纯仓库治理，不升业务版本号、不重装扩展）
 
 - 整理范围（零业务代码改动）：

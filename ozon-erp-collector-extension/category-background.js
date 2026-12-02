@@ -263,6 +263,195 @@
     }
     return out;
   }
+  const PERF_TREND_LIMIT = 40, PERF_TREND_EARLY_KEEP = 5, PERF_TREND_SKU_STEP = 50, PERF_TREND_SAMPLE_STEP = 25, PERF_BYTES_INTERVAL_MS = 5000;
+  const PERF_METRIC_KEYS = ['sampleTotal', 'save', 'idbLookup', 'cloudLookup', 'readCards', 'prune', 'sampleRtt'];
+  const perfNow = () => (typeof scope.performance?.now === 'function' ? scope.performance.now() : Date.now());
+  const round1 = (n) => Math.round(n * 10) / 10;
+  let pendingPerfOverlay = null, lastBytesCheckAt = 0;
+  function createEmptyPerf() {
+    return {
+      samples: 0,
+      metrics: Object.fromEntries(PERF_METRIC_KEYS.map(k => [k, { count: 0, totalMs: 0, maxMs: 0, lastMs: 0 }])),
+      batchBytes: { lastBytes: null, maxBytes: null, checkedAt: null },
+      trend: [],
+      lastMilestone: null,
+    };
+  }
+  function clonePerf(raw) {
+    const base = createEmptyPerf();
+    if (!raw || typeof raw !== 'object') return base;
+    base.samples = Math.max(0, Number(raw.samples) || 0);
+    for (const key of PERF_METRIC_KEYS) {
+      const src = raw.metrics?.[key];
+      if (!src || typeof src !== 'object') continue;
+      base.metrics[key] = {
+        count: Math.max(0, Number(src.count) || 0),
+        totalMs: Math.max(0, Number(src.totalMs) || 0),
+        maxMs: Math.max(0, Number(src.maxMs) || 0),
+        lastMs: Math.max(0, Number(src.lastMs) || 0),
+      };
+    }
+    if (raw.batchBytes && typeof raw.batchBytes === 'object') {
+      base.batchBytes = {
+        lastBytes: Number.isFinite(raw.batchBytes.lastBytes) ? Number(raw.batchBytes.lastBytes) : null,
+        maxBytes: Number.isFinite(raw.batchBytes.maxBytes) ? Number(raw.batchBytes.maxBytes) : null,
+        checkedAt: raw.batchBytes.checkedAt || null,
+      };
+    }
+    if (Array.isArray(raw.trend)) base.trend = raw.trend.slice(-PERF_TREND_LIMIT).map(x => ({ ...x }));
+    if (raw.lastMilestone && typeof raw.lastMilestone === 'object') base.lastMilestone = { ...raw.lastMilestone };
+    return base;
+  }
+  function recordPerfMetric(perf, key, totalMs, count = 1, maxOverride = null) {
+    if (!perf?.metrics?.[key] || !Number.isFinite(totalMs) || totalMs < 0 || !(count > 0)) return;
+    const boundedTotal = Math.min(600000, totalMs);
+    const unit = boundedTotal / count;
+    const peak = maxOverride != null && Number.isFinite(maxOverride) ? Math.min(600000, Math.max(0, maxOverride)) : Math.min(600000, unit);
+    const m = perf.metrics[key];
+    m.count += count;
+    m.totalMs = round1(m.totalMs + boundedTotal);
+    m.maxMs = Math.max(m.maxMs, round1(peak));
+    m.lastMs = round1(unit);
+  }
+  function totalBatchObserved(batch) {
+    return (batch?.stores || []).reduce((n, t) => n + (Number(t?.observedCount) || 0), 0);
+  }
+  function totalBatchDiscovered(batch) {
+    return (batch?.stores || []).reduce((n, t) => n + (Number(t?.discoveredCount) || 0), 0);
+  }
+  function maybePushPerfTrend(perf, ctx, force = false) {
+    if (!perf || !(perf.samples > 0) || !(perf.metrics.save.count > 0)) return;
+    const prev = perf.lastMilestone;
+    const observedCount = Math.max(0, Number(ctx?.observedCount) || 0);
+    const discoveredCount = Math.max(0, Number(ctx?.discoveredCount) || 0);
+    const skuDelta = observedCount - (prev?.observedCount ?? 0);
+    const sampleDelta = perf.samples - (prev?.samples ?? 0);
+    if (!force && perf.trend.length > 0 && skuDelta < PERF_TREND_SKU_STEP && sampleDelta < PERF_TREND_SAMPLE_STEP) return;
+    if (prev && prev.samples === perf.samples && prev.observedCount === observedCount && (!force || perf.trend.length > 0)) return;
+    const avgOf = m => (m.count > 0 ? round1(m.totalMs / m.count) : null);
+    const winAvg = (m, prevTotal, prevCount) => {
+      const dc = m.count - (Number(prevCount) || 0);
+      if (!(dc > 0)) return avgOf(m);
+      return round1(Math.max(0, m.totalMs - (Number(prevTotal) || 0)) / dc);
+    };
+    perf.trend.push({
+      at: now(),
+      observedCount,
+      discoveredCount,
+      samples: perf.samples,
+      batchBytes: perf.batchBytes.lastBytes,
+      avgSampleTotalMs: avgOf(perf.metrics.sampleTotal),
+      maxSampleTotalMs: perf.metrics.sampleTotal.maxMs,
+      windowSampleTotalAvgMs: winAvg(perf.metrics.sampleTotal, prev?.sampleTotalMs, prev?.sampleTotalCount),
+      avgSaveMs: avgOf(perf.metrics.save),
+      maxSaveMs: perf.metrics.save.maxMs,
+      windowSaveAvgMs: winAvg(perf.metrics.save, prev?.saveMs, prev?.saveCount),
+      avgIdbLookupMs: avgOf(perf.metrics.idbLookup),
+      avgReadCardsMs: avgOf(perf.metrics.readCards),
+      maxReadCardsMs: perf.metrics.readCards.maxMs,
+      windowReadCardsAvgMs: winAvg(perf.metrics.readCards, prev?.readCardsMs, prev?.readCardsCount),
+      avgRttMs: avgOf(perf.metrics.sampleRtt),
+    });
+    if (perf.trend.length > PERF_TREND_LIMIT) {
+      perf.trend = [
+        ...perf.trend.slice(0, PERF_TREND_EARLY_KEEP),
+        ...perf.trend.slice(-(PERF_TREND_LIMIT - PERF_TREND_EARLY_KEEP)),
+      ];
+    }
+    perf.lastMilestone = {
+      observedCount,
+      samples: perf.samples,
+      sampleTotalMs: perf.metrics.sampleTotal.totalMs,
+      sampleTotalCount: perf.metrics.sampleTotal.count,
+      saveMs: perf.metrics.save.totalMs,
+      saveCount: perf.metrics.save.count,
+      readCardsMs: perf.metrics.readCards.totalMs,
+      readCardsCount: perf.metrics.readCards.count,
+    };
+  }
+  async function measureBatchBytes(batch, force = false) {
+    const ts = Date.now();
+    if (!force && lastBytesCheckAt && (ts - lastBytesCheckAt) < PERF_BYTES_INTERVAL_MS && ((batch?.perf?.samples || 0) % 10 !== 0)) {
+      return null;
+    }
+    lastBytesCheckAt = ts;
+    try {
+      if (typeof chrome.storage?.local?.getBytesInUse === 'function') {
+        const bytes = await chrome.storage.local.getBytesInUse(KEY);
+        if (Number.isFinite(bytes) && bytes >= 0) return Math.round(bytes);
+      }
+    } catch {}
+    try {
+      const json = JSON.stringify(batch);
+      if (typeof TextEncoder === 'function') return new TextEncoder().encode(json).length;
+      if (typeof scope.Buffer?.byteLength === 'function') return scope.Buffer.byteLength(json, 'utf8');
+      return unescape(encodeURIComponent(json)).length;
+    } catch { return null; }
+  }
+  function applyPerfOverlayTo(targetBatch, { clearOverlay = false, forceMilestone = false } = {}) {
+    if (!targetBatch) return;
+    const match = pendingPerfOverlay && pendingPerfOverlay.batchId === targetBatch.id ? pendingPerfOverlay : null;
+    if (!match) return;
+    const applyOne = (perf, observedCount, discoveredCount) => {
+      recordPerfMetric(perf, 'save', match.saveMs, 1);
+      recordPerfMetric(perf, 'sampleTotal', match.sampleTotalMs, 1);
+      if (Number.isFinite(match.batchBytes) && match.batchBytes >= 0) {
+        perf.batchBytes = {
+          lastBytes: match.batchBytes,
+          maxBytes: Math.max(Number(perf.batchBytes?.maxBytes) || 0, match.batchBytes),
+          checkedAt: match.checkedAt || now(),
+        };
+      }
+      maybePushPerfTrend(perf, { observedCount, discoveredCount, batchBytes: perf.batchBytes.lastBytes }, forceMilestone || match.forceMilestone);
+      return perf;
+    };
+    targetBatch.perf = applyOne(clonePerf(targetBatch.perf), totalBatchObserved(targetBatch), totalBatchDiscovered(targetBatch));
+    const t = Array.isArray(targetBatch.stores) ? targetBatch.stores.find(x => x?.sellerKey === match.taskKey) : null;
+    if (t) t.perf = applyOne(clonePerf(t.perf), Number(t.observedCount) || 0, Number(t.discoveredCount) || 0);
+    if (clearOverlay) pendingPerfOverlay = null;
+  }
+  function summarizePerf(raw) {
+    const perf = clonePerf(raw);
+    if (!(perf.samples > 0)) return null;
+    const avg = m => (m.count > 0 ? round1(m.totalMs / m.count) : null);
+    const fmt = m => ({ count: m.count, avgMs: avg(m), maxMs: m.count > 0 ? m.maxMs : null, lastMs: m.count > 0 ? m.lastMs : null, totalMs: round1(m.totalMs) });
+    let decayComparison = null;
+    if (perf.trend.length >= 4) {
+      const n = Math.max(1, Math.floor(perf.trend.length / 4));
+      const early = perf.trend.slice(0, n), late = perf.trend.slice(-n);
+      const meanOf = (list, key) => {
+        const vals = list.map(x => x?.[key]).filter(v => typeof v === 'number' && Number.isFinite(v));
+        return vals.length ? round1(vals.reduce((s, v) => s + v, 0) / vals.length) : null;
+      };
+      decayComparison = {
+        earlyMilestones: early.length,
+        lateMilestones: late.length,
+        earlyObservedRange: [early[0].observedCount, early[early.length - 1].observedCount],
+        lateObservedRange: [late[0].observedCount, late[late.length - 1].observedCount],
+        earlyAvgSaveMs: meanOf(early, 'windowSaveAvgMs'),
+        lateAvgSaveMs: meanOf(late, 'windowSaveAvgMs'),
+        earlyAvgSampleTotalMs: meanOf(early, 'windowSampleTotalAvgMs'),
+        lateAvgSampleTotalMs: meanOf(late, 'windowSampleTotalAvgMs'),
+        earlyAvgReadCardsMs: meanOf(early, 'windowReadCardsAvgMs'),
+        lateAvgReadCardsMs: meanOf(late, 'windowReadCardsAvgMs'),
+        earlyBatchBytes: meanOf(early, 'batchBytes'),
+        lateBatchBytes: meanOf(late, 'batchBytes'),
+      };
+    }
+    return {
+      samples: perf.samples,
+      sampleTotal: fmt(perf.metrics.sampleTotal),
+      save: fmt(perf.metrics.save),
+      idbLookup: fmt(perf.metrics.idbLookup),
+      cloudLookup: fmt(perf.metrics.cloudLookup),
+      readCards: fmt(perf.metrics.readCards),
+      prune: fmt(perf.metrics.prune),
+      sampleRtt: fmt(perf.metrics.sampleRtt),
+      batchBytes: perf.batchBytes,
+      decayComparison,
+      trend: perf.trend.slice(-PERF_TREND_LIMIT),
+    };
+  }
   function diagnosticEvent(batch,type,detail='') { batch.diagnosticEvents ||= []; const stamp=now();if(['watchdog_frozen','tab_discarded'].includes(type)&&batch.diagnosticEvents.at(-1)?.type===type)return;batch.diagnosticEvents.push({at:stamp,type,detail:String(detail).slice(0,180)}); if(batch.diagnosticEvents.length>120)batch.diagnosticEvents=batch.diagnosticEvents.slice(-120); }
   function normalizedPageMetrics(value, task, actualPageUrl) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -1115,7 +1304,11 @@
     return queue(async () => {
       let batch = await read();
       switch (m.type) {
-        case "categoryGet": return { ok: true, batch: clone(batch), history: (await snapshotHistory()).map(historySummary), tasks: (await readTasks()).map(taskProfileSummary), cloudSync: (await scope.OzonWorkbenchCloud?.status?.().catch(() => null)) || null };
+        case "categoryGet": {
+          const batchView = batch ? clone(batch) : null;
+          if (batchView) applyPerfOverlayTo(batchView, { clearOverlay: false, forceMilestone: false });
+          return { ok: true, batch: batchView, history: (await snapshotHistory()).map(historySummary), tasks: (await readTasks()).map(taskProfileSummary), cloudSync: (await scope.OzonWorkbenchCloud?.status?.().catch(() => null)) || null };
+        }
         case "categoryStart": {
           const parsed = core.parseUrls(m.urls, 20);
           const urls = Array.isArray(parsed) ? parsed : parsed.urls;
@@ -1319,6 +1512,7 @@
           if (active?.status === 'scanning') active.status = active.pendingCount || active.observedCount ? 'partial' : 'pending';
           batch.status = m.type === "categoryStop" ? "stopped" : "paused";
           batch.message = m.type === "categoryStop" ? "已停止" : "已暂停";
+          applyPerfOverlayTo(batch, { clearOverlay: true, forceMilestone: true });
           diagnosticEvent(batch,m.type==='categoryStop'?'stop':'explicit_pause'); await save(batch); await notifyHud(batch); return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
         }
         case "categorySkipCurrent": {
@@ -1466,8 +1660,10 @@
           await save(batch); return {ok:true,batch:clone(batch)};
         }
         case "categorySample": {
+          const sampleStartedAt = perfNow();
           const task = assertActive(batch, m, sender);
           if (batch.status !== "running") throw Error("类目批次当前未运行");
+          applyPerfOverlayTo(batch, { clearOverlay: true, forceMilestone: false });
           const currentPageMetrics = normalizedPageMetrics(m.currentPageMetrics, task, pageUrl(task));
           if (currentPageMetrics?.trigger === 'scanning') batch.currentPageMetrics = currentPageMetrics;
           if (Number.isInteger(batch.retiringTabId)) await retireOldTab(batch, { activateNew: true });
@@ -1511,8 +1707,12 @@
           task.activityStatus=batch.activityStatus||'native-background-only';
           phase(batch,effectiveHidden?'background':'foreground',effectiveHidden?'后台扫描类目商品（页面加载可能较慢）':'正在扫描类目商品');
           const skuList = (m.products || []).map(raw => raw?.sku);
+          const idbStartedAt = perfNow();
           const pool = await scope.OzonProductPoolDB.lookup(skuList);
+          const idbLookupMs = Math.max(0, perfNow() - idbStartedAt);
+          const cloudStartedAt = perfNow();
           const cloudPool = await scope.OzonWorkbenchCloud?.lookupCloudSkus?.(skuList)?.catch?.(() => null);
+          const cloudLookupMs = Math.max(0, perfNow() - cloudStartedAt);
           const qualifiedSeen = new Set(batch.qualifiedSkuIds || []);
           const priorSeen = new Set(batch.priorQualifiedSkuIds || []);
           const beforeQualified=qualifiedSeen.size;
@@ -1587,6 +1787,21 @@
           if (Object.keys(output.products).length) syncPendingByPage(task, null, null);
           const stopBatch = finishAtTarget(batch);
           const hitPerCategoryLimit = !stopBatch && perCatLimit !== null && task.qualifiedCount >= perCatLimit;
+          const batchPerf = clonePerf(batch.perf), taskPerf = clonePerf(task.perf);
+          for (const p of [batchPerf, taskPerf]) {
+            p.samples += 1;
+            recordPerfMetric(p, 'idbLookup', idbLookupMs, 1);
+            recordPerfMetric(p, 'cloudLookup', cloudLookupMs, 1);
+            if (m.perfDelta && typeof m.perfDelta === 'object') {
+              const pd = m.perfDelta;
+              if (Number(pd.readCardsCount) > 0) recordPerfMetric(p, 'readCards', Number(pd.readCardsMs), Number(pd.readCardsCount), pd.readCardsMaxMs != null ? Number(pd.readCardsMaxMs) : null);
+              if (Number(pd.pruneCount) > 0) recordPerfMetric(p, 'prune', Number(pd.pruneMs), Number(pd.pruneCount), pd.pruneMaxMs != null ? Number(pd.pruneMaxMs) : null);
+              if (pd.prevSampleRttMs != null) recordPerfMetric(p, 'sampleRtt', Number(pd.prevSampleRttMs), 1);
+            }
+          }
+          batch.perf = batchPerf;
+          task.perf = taskPerf;
+          const saveStartedAt = perfNow();
           if (stopBatch) {
             diagnosticEvent(batch,'target_reached');
             await stopScanner(batch);
@@ -1602,6 +1817,18 @@
           } else {
             await save(batch);
           }
+          const saveMs = Math.max(0, perfNow() - saveStartedAt);
+          const sampleTotalMs = Math.max(0, perfNow() - sampleStartedAt);
+          const measuredBytes = await measureBatchBytes(batch, stopBatch || hitPerCategoryLimit || batchPerf.samples === 1);
+          pendingPerfOverlay = {
+            batchId: batch.id,
+            taskKey: task.sellerKey,
+            saveMs,
+            sampleTotalMs,
+            batchBytes: measuredBytes,
+            checkedAt: now(),
+            forceMilestone: stopBatch || hitPerCategoryLimit,
+          };
           const stop = stopBatch || hitPerCategoryLimit;
           const ackSkus=new Set([...Object.keys(m.skuDecisions||{}),...(Array.isArray(m.products)?m.products.map(p=>String(p?.sku||'')):[]),...(Array.isArray(m.pendingSkus)?m.pendingSkus:[]),...(Array.isArray(m.observedSkus)?m.observedSkus:[])]);
           const skuOutcomes=Object.fromEntries([...ackSkus].filter(s=>/^\d{1,24}$/.test(String(s))&&diagnosticOutcomes.has(decisions[s])).map(s=>[s,decisions[s]]));
@@ -1644,6 +1871,7 @@
         case "categoryPageDone": {
           const task = assertActive(batch, m, sender);
           if (batch.status !== "running") throw Error("类目批次当前未运行");
+          applyPerfOverlayTo(batch, { clearOverlay: true, forceMilestone: true });
           const pageMetrics = normalizedPageMetrics(m.pageMetrics, task, pageUrl(task));
           if (pageMetrics && pageMetrics.trigger !== 'scanning') { batch.pageMetrics ||= []; batch.pageMetrics.push(pageMetrics); if (batch.pageMetrics.length > 100) batch.pageMetrics = batch.pageMetrics.slice(-100); }
           if (Array.isArray(m.pendingSkus)) syncPendingByPage(task, pageUrl(task), m.pendingSkus);
@@ -1755,8 +1983,9 @@
           if(!source)throw Error('找不到类目批次');return {ok:true,csv:scanner.buildManualSourcingCsv({batch:source,stores:source.results||{}})};
         }
         case "categoryDiagnostic": {
-          const id=m.batchId||batch?.id,source=batch?.id===id?batch:(await snapshotHistory()).find(x=>x.id===id);
-          if(!source)throw Error('找不到类目批次');
+          const id=m.batchId||batch?.id,rawSource=batch?.id===id?batch:(await snapshotHistory()).find(x=>x.id===id);
+          if(!rawSource)throw Error('找不到类目批次');
+          const source = pendingPerfOverlay?.batchId === rawSource.id ? (() => { const view = clone(rawSource); applyPerfOverlayTo(view, { clearOverlay: false, forceMilestone: false }); return view; })() : rawSource;
           const tasks=(source.stores||[]).map(t=>{
             const counts=diagnosisCounts(t),examples={};
             for(const [sku,outcome] of Object.entries(t.diagnosticDecisions||{}))if(/^\d{1,24}$/.test(sku)&&diagnosticOutcomes.has(outcome)){const list=examples[outcome]||=[];if(list.length<5)list.push(sku);}
@@ -1767,12 +1996,12 @@
               const sku=String(rawSku);
               if(/^\d{1,24}$/.test(sku)&&!Object.hasOwn(diagnosticDecisions,sku))diagnosticDecisions[sku]='unknown';
             }
-             return {key:t.sellerKey,status:t.status,pagePriceStatus:t.pagePriceStatus||null,removedFromQueue:t.removedFromQueue===true,counts,funnel:summarizeTaskFunnel(source,t),priceSegments:segmentSummary(t),duplicateSources:duplicateSources(t),timing:t.timing||{pageLoadingMs:0,labelWaitMs:0,activeReadMs:0},incompleteCandidateCount:(t.incompleteCandidates||[]).length,incompleteCandidates:(t.incompleteCandidates||[]).slice(0,200),examples,diagnosticDecisions,diagnosticDecisionsLimit:null,observedCount:t.observedCount||0,discoveredCount:t.discoveredCount??null,erpReadyCount:t.erpReadyCount??null,labelHitCount:t.labelHitCount??null,pendingCount:t.pendingCount||0,unresolvedErpCount:Number(t.unresolvedErpCount??t.pendingCount??0),unresolvedErpSkus:unresolvedList,pendingByPage:pendingByPageSummary,qualifiedCount:t.qualifiedCount||0,waitReason:waitLabels[t.waitReason]||null,lastDiscoveryAt:t.lastDiscoveryAt||null,lastErpReadyAt:t.lastErpReadyAt||null,lastLabelHitAt:t.lastLabelHitAt||null,lastAcceptedAt:t.lastAcceptedAt||null,unknownDiscoveredCount:counts.unknown||0};
+             return {key:t.sellerKey,status:t.status,pagePriceStatus:t.pagePriceStatus||null,removedFromQueue:t.removedFromQueue===true,counts,funnel:summarizeTaskFunnel(source,t),priceSegments:segmentSummary(t),duplicateSources:duplicateSources(t),timing:t.timing||{pageLoadingMs:0,labelWaitMs:0,activeReadMs:0},perf:summarizePerf(t.perf),incompleteCandidateCount:(t.incompleteCandidates||[]).length,incompleteCandidates:(t.incompleteCandidates||[]).slice(0,200),examples,diagnosticDecisions,diagnosticDecisionsLimit:null,observedCount:t.observedCount||0,discoveredCount:t.discoveredCount??null,erpReadyCount:t.erpReadyCount??null,labelHitCount:t.labelHitCount??null,pendingCount:t.pendingCount||0,unresolvedErpCount:Number(t.unresolvedErpCount??t.pendingCount??0),unresolvedErpSkus:unresolvedList,pendingByPage:pendingByPageSummary,qualifiedCount:t.qualifiedCount||0,waitReason:waitLabels[t.waitReason]||null,lastDiscoveryAt:t.lastDiscoveryAt||null,lastErpReadyAt:t.lastErpReadyAt||null,lastLabelHitAt:t.lastLabelHitAt||null,lastAcceptedAt:t.lastAcceptedAt||null,unknownDiscoveredCount:counts.unknown||0};
           });
-          const browser=source===batch&&source.status==='running'?await browserSnapshot(source):source.diagnosticBrowser||null;
+          const browser=rawSource===batch&&rawSource.status==='running'?await browserSnapshot(rawSource):rawSource.diagnosticBrowser||null;
           const totals={};for(const task of tasks)for(const [key,count] of Object.entries(task.counts))totals[key]=(totals[key]||0)+count;
           const batchFunnel=summarizeBatchFunnel(source);
-          return {ok:true,diagnostic:{schemaVersion:1,version:'1.87',extensionVersion:chrome.runtime?.getManifest?.().version||'0.7.5',generatedAt:now(),batchId:source.id,funnel:batchFunnel,timing:source.timing||{pageLoadingMs:0,labelWaitMs:0,activeReadMs:0},network:source===batch?networkSnapshot(source.tabId):(source.networkStats||null),currentPageMetrics:source.currentPageMetrics?{at:source.currentPageMetrics.at||null,taskKey:String(source.currentPageMetrics.taskKey||''),pageUrl:String(source.currentPageMetrics.pageUrl||''),trigger:'scanning',newSkus:Number.isSafeInteger(source.currentPageMetrics.newSkus)?source.currentPageMetrics.newSkus:null,repeatSkus:Number.isSafeInteger(source.currentPageMetrics.repeatSkus)?source.currentPageMetrics.repeatSkus:null,discoveredSkus:Number.isSafeInteger(source.currentPageMetrics.discoveredSkus)?source.currentPageMetrics.discoveredSkus:null,newChecked:Number.isSafeInteger(source.currentPageMetrics.newChecked)?source.currentPageMetrics.newChecked:null,pendingSkus:Number.isSafeInteger(source.currentPageMetrics.pendingSkus)?source.currentPageMetrics.pendingSkus:null,scrolls:Number.isSafeInteger(source.currentPageMetrics.scrolls)?source.currentPageMetrics.scrolls:null,heapUsedMb:Number.isFinite(source.currentPageMetrics.heapUsedMb)?source.currentPageMetrics.heapUsedMb:null,heapLimitMb:Number.isFinite(source.currentPageMetrics.heapLimitMb)?source.currentPageMetrics.heapLimitMb:null,elapsedMs:Number.isSafeInteger(source.currentPageMetrics.elapsedMs)?source.currentPageMetrics.elapsedMs:null}:null,pageMetrics:(Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100).map(x=>({at:x.at||null,taskKey:String(x.taskKey||''),pageUrl:String(x.pageUrl||''),trigger:['native_next','stable_bottom_next','memory_pressure','repeat_boundary','catalog_end','unconfirmed_boundary','scanning'].includes(x.trigger)?x.trigger:'unknown',newSkus:Number.isSafeInteger(x.newSkus)?x.newSkus:null,repeatSkus:Number.isSafeInteger(x.repeatSkus)?x.repeatSkus:null,discoveredSkus:Number.isSafeInteger(x.discoveredSkus)?x.discoveredSkus:null,newChecked:Number.isSafeInteger(x.newChecked)?x.newChecked:null,pendingSkus:Number.isSafeInteger(x.pendingSkus)?x.pendingSkus:null,scrolls:Number.isSafeInteger(x.scrolls)?x.scrolls:null,heapUsedMb:Number.isFinite(x.heapUsedMb)?x.heapUsedMb:null,heapLimitMb:Number.isFinite(x.heapLimitMb)?x.heapLimitMb:null,elapsedMs:Number.isSafeInteger(x.elapsedMs)?x.elapsedMs:null})):[]),pageMetricSummary:(()=>{const p=Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100):[];return {pages:p.length,newSkus:p.reduce((n,x)=>n+(Number(x.newSkus)||0),0),repeatSkus:p.reduce((n,x)=>n+(Number(x.repeatSkus)||0),0),recycles:p.filter(x=>x.trigger==='memory_pressure').length}})(),status:source.status,currentIndex:source.currentIndex,noNewSkuMinutes:computeNoNewSkuMinutes(source,currentStore(source)),unresolvedErpCount:batchUnresolvedErpCount(source),options:{targetCount:source.options?.targetCount,priceSegmentWidth:source.options?.priceSegmentWidth||null,minPrice:source.options?.minPrice,maxPrice:source.options?.maxPrice,...(source.options?.minPriceRub!=null||source.options?.maxPriceRub!=null?{minPriceRub:source.options?.minPriceRub??null,maxPriceRub:source.options?.maxPriceRub??null}:{}),...(pagePriceRangeOf(source.options)||{})},experimentEnabled:source.backgroundExperiment===true,activityStatus:source.activityStatus||null,pageMode:source.pageMode||null,recentWaitReason:source.recentWaitReason||null,counters:{storeCount:tasks.length,observedCount:tasks.reduce((n,t)=>n+t.observedCount,0),discoveredCount:tasks.reduce((n,t)=>n+(t.discoveredCount||0),0),erpReadyCount:tasks.reduce((n,t)=>n+(t.erpReadyCount||0),0),labelHitCount:tasks.reduce((n,t)=>n+(t.labelHitCount||0),0),acceptedCount:(source.qualifiedSkuIds||[]).length,unresolvedErpCount:batchUnresolvedErpCount(source),unknownLegacyCount:totals.unknown||0,decisions:totals},lastProgressAt:source.lastProgressAt||null,lastNewSkuAt:source.lastNewSkuAt||null,lastDiscoveryAt:source.lastDiscoveryAt||null,lastErpReadyAt:source.lastErpReadyAt||null,lastLabelHitAt:source.lastLabelHitAt||null,lastAcceptedAt:source.lastAcceptedAt||null,tasks,browser,events:(source.diagnosticEvents||[]).slice(-120)}};
+          return {ok:true,diagnostic:{schemaVersion:1,version:'1.90',extensionVersion:chrome.runtime?.getManifest?.().version||'0.7.8',generatedAt:now(),batchId:source.id,funnel:batchFunnel,timing:source.timing||{pageLoadingMs:0,labelWaitMs:0,activeReadMs:0},perf:summarizePerf(source.perf),network:rawSource===batch?networkSnapshot(rawSource.tabId):(rawSource.networkStats||null),currentPageMetrics:source.currentPageMetrics?{at:source.currentPageMetrics.at||null,taskKey:String(source.currentPageMetrics.taskKey||''),pageUrl:String(source.currentPageMetrics.pageUrl||''),trigger:'scanning',newSkus:Number.isSafeInteger(source.currentPageMetrics.newSkus)?source.currentPageMetrics.newSkus:null,repeatSkus:Number.isSafeInteger(source.currentPageMetrics.repeatSkus)?source.currentPageMetrics.repeatSkus:null,discoveredSkus:Number.isSafeInteger(source.currentPageMetrics.discoveredSkus)?source.currentPageMetrics.discoveredSkus:null,newChecked:Number.isSafeInteger(source.currentPageMetrics.newChecked)?source.currentPageMetrics.newChecked:null,pendingSkus:Number.isSafeInteger(source.currentPageMetrics.pendingSkus)?source.currentPageMetrics.pendingSkus:null,scrolls:Number.isSafeInteger(source.currentPageMetrics.scrolls)?source.currentPageMetrics.scrolls:null,heapUsedMb:Number.isFinite(source.currentPageMetrics.heapUsedMb)?source.currentPageMetrics.heapUsedMb:null,heapLimitMb:Number.isFinite(source.currentPageMetrics.heapLimitMb)?source.currentPageMetrics.heapLimitMb:null,elapsedMs:Number.isSafeInteger(source.currentPageMetrics.elapsedMs)?source.currentPageMetrics.elapsedMs:null}:null,pageMetrics:(Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100).map(x=>({at:x.at||null,taskKey:String(x.taskKey||''),pageUrl:String(x.pageUrl||''),trigger:['native_next','stable_bottom_next','memory_pressure','repeat_boundary','catalog_end','unconfirmed_boundary','scanning'].includes(x.trigger)?x.trigger:'unknown',newSkus:Number.isSafeInteger(x.newSkus)?x.newSkus:null,repeatSkus:Number.isSafeInteger(x.repeatSkus)?x.repeatSkus:null,discoveredSkus:Number.isSafeInteger(x.discoveredSkus)?x.discoveredSkus:null,newChecked:Number.isSafeInteger(x.newChecked)?x.newChecked:null,pendingSkus:Number.isSafeInteger(x.pendingSkus)?x.pendingSkus:null,scrolls:Number.isSafeInteger(x.scrolls)?x.scrolls:null,heapUsedMb:Number.isFinite(x.heapUsedMb)?x.heapUsedMb:null,heapLimitMb:Number.isFinite(x.heapLimitMb)?x.heapLimitMb:null,elapsedMs:Number.isSafeInteger(x.elapsedMs)?x.elapsedMs:null})):[]),pageMetricSummary:(()=>{const p=Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100):[];return {pages:p.length,newSkus:p.reduce((n,x)=>n+(Number(x.newSkus)||0),0),repeatSkus:p.reduce((n,x)=>n+(Number(x.repeatSkus)||0),0),recycles:p.filter(x=>x.trigger==='memory_pressure').length}})(),status:source.status,currentIndex:source.currentIndex,noNewSkuMinutes:computeNoNewSkuMinutes(source,currentStore(source)),unresolvedErpCount:batchUnresolvedErpCount(source),options:{targetCount:source.options?.targetCount,priceSegmentWidth:source.options?.priceSegmentWidth||null,minPrice:source.options?.minPrice,maxPrice:source.options?.maxPrice,...(source.options?.minPriceRub!=null||source.options?.maxPriceRub!=null?{minPriceRub:source.options?.minPriceRub??null,maxPriceRub:source.options?.maxPriceRub??null}:{}),...(pagePriceRangeOf(source.options)||{})},experimentEnabled:source.backgroundExperiment===true,activityStatus:source.activityStatus||null,pageMode:source.pageMode||null,recentWaitReason:source.recentWaitReason||null,counters:{storeCount:tasks.length,observedCount:tasks.reduce((n,t)=>n+t.observedCount,0),discoveredCount:tasks.reduce((n,t)=>n+(t.discoveredCount||0),0),erpReadyCount:tasks.reduce((n,t)=>n+(t.erpReadyCount||0),0),labelHitCount:tasks.reduce((n,t)=>n+(t.labelHitCount||0),0),acceptedCount:(source.qualifiedSkuIds||[]).length,unresolvedErpCount:batchUnresolvedErpCount(source),unknownLegacyCount:totals.unknown||0,decisions:totals},lastProgressAt:source.lastProgressAt||null,lastNewSkuAt:source.lastNewSkuAt||null,lastDiscoveryAt:source.lastDiscoveryAt||null,lastErpReadyAt:source.lastErpReadyAt||null,lastLabelHitAt:source.lastLabelHitAt||null,lastAcceptedAt:source.lastAcceptedAt||null,tasks,browser,events:(source.diagnosticEvents||[]).slice(-120)}};
         }
         case "categoryDeleteBatch": {
           const id=String(m.batchId||"");

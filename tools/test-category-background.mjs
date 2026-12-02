@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.7.7',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.7.8',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -966,7 +966,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.7.7');
+assert.equal(hudSample.hud.version, '0.7.8');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);
@@ -1452,4 +1452,42 @@ await runner.applyMergedTasksState({tasks:[oldServerProfile]});
 const localSchedule=(await runner.exportTasksState()).tasks[0];
 assert.equal(localSchedule.options.priceSegmentWidth,200);
 assert.equal(localSchedule.checkpoints[adaptiveTask.sellerKey].priceSegmentRanges.length,3);
+
+// V1.90: read-only perf diagnostics (save/idbLookup/cloudLookup/readCards/prune/sampleRtt/sampleTotal/batchBytes/trend & decayComparison).
+await runner.handle({ type: 'categoryStop' });
+const perfUrl = 'https://www.ozon.ru/category/v190-perf-test-99999/';
+await runner.handle({ type: 'categoryStart', urls: [perfUrl], targetCount: 100, confirmArchiveOverflow: true });
+let perfBatch = (await runner.handle({ type: 'categoryGet' })).batch;
+for (let step = 0; step < 52; step++) {
+  const baseSku = 9000000 + step * 50;
+  const obs = Array.from({ length: 50 }, (_, j) => String(baseSku + j));
+  const res = await runner.handle({
+    type: 'categorySample',
+    batchId: perfBatch.id,
+    attemptId: perfBatch.attemptId,
+    categoryUrl: perfUrl,
+    observedSkus: obs,
+    discoverSkus: obs,
+    products: [],
+    pendingSkus: [],
+    perfDelta: { readCardsMs: 12 + (step % 5), readCardsCount: 1, readCardsMaxMs: 14, pruneMs: 1.5, pruneCount: 1, pruneMaxMs: 1.5, ...(step > 0 ? { prevSampleRttMs: 4.2 } : {}) },
+  }, { tab: { id: perfBatch.tabId, url: perfUrl } });
+  assert.equal(res.ok, true);
+}
+const perfDiag = (await runner.handle({ type: 'categoryDiagnostic', batchId: perfBatch.id })).diagnostic;
+assert.equal(perfDiag.version, '1.90');
+assert.equal(perfDiag.extensionVersion, '0.7.8');
+assert.ok(perfDiag.perf, 'diagnostic exports perf summary');
+assert.equal(perfDiag.perf.samples, 52);
+assert.ok(perfDiag.perf.save.count === 52 && Number.isFinite(perfDiag.perf.save.avgMs) && perfDiag.perf.save.maxMs >= perfDiag.perf.save.avgMs);
+assert.ok(perfDiag.perf.sampleTotal.count === 52 && Number.isFinite(perfDiag.perf.sampleTotal.avgMs));
+assert.ok(perfDiag.perf.idbLookup.count === 52 && perfDiag.perf.cloudLookup.count === 52);
+assert.ok(perfDiag.perf.readCards.count === 52 && perfDiag.perf.prune.count === 52 && perfDiag.perf.sampleRtt.count === 51);
+assert.ok(Number.isFinite(perfDiag.perf.batchBytes?.lastBytes) && perfDiag.perf.batchBytes.lastBytes > 0);
+assert.ok(perfDiag.perf.trend.length <= 40 && perfDiag.perf.trend.length >= 10, 'trend is bounded to 40 milestones');
+assert.equal(perfDiag.perf.trend[0].observedCount, 50, 'early baseline milestone is preserved');
+assert.ok(perfDiag.perf.trend.at(-1).observedCount >= 2500, 'latest milestone tracks late progress');
+assert.ok(perfDiag.perf.decayComparison && Number.isFinite(perfDiag.perf.decayComparison.earlyAvgSaveMs) && Number.isFinite(perfDiag.perf.decayComparison.lateAvgSaveMs));
+assert.ok(perfDiag.tasks[0].perf && perfDiag.tasks[0].perf.samples === 52);
+await runner.handle({ type: 'categoryStop' });
 console.log("category background runner tests passed");

@@ -573,6 +573,19 @@ function render(batch, archive = history, tasks = savedTasks, nextCloudSync = cl
       }
     }
     if (noNewSkuMinutes >= 2) diagnosticLines.push(`新增提示：采集页仍有响应，已 ${noNewSkuMinutes} 分钟未发现新商品`);
+    if (batch.perf?.samples > 0) {
+      const m = batch.perf.metrics || {};
+      const avgOf = x => x?.count > 0 ? Math.round((x.totalMs / x.count) * 10) / 10 : null;
+      const fmtBytes = b => b == null ? '' : b >= 1048576 ? `${(b / 1048576).toFixed(2)} MB` : b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${b} B`;
+      const parts = [];
+      if (m.sampleTotal?.count > 0) parts.push(`单次总耗时 均 ${avgOf(m.sampleTotal)}ms / 峰 ${m.sampleTotal.maxMs}ms`);
+      if (m.save?.count > 0) parts.push(`存储写入 均 ${avgOf(m.save)}ms / 峰 ${m.save.maxMs}ms`);
+      if (m.readCards?.count > 0) parts.push(`卡片解析 均 ${avgOf(m.readCards)}ms`);
+      if (m.idbLookup?.count > 0) parts.push(`本机查重 均 ${avgOf(m.idbLookup)}ms`);
+      if (batch.perf.batchBytes?.lastBytes != null) parts.push(`批次体积 ${fmtBytes(batch.perf.batchBytes.lastBytes)}（峰 ${fmtBytes(batch.perf.batchBytes.maxBytes ?? batch.perf.batchBytes.lastBytes)}）`);
+      if (Array.isArray(batch.perf.trend) && batch.perf.trend.length > 0) parts.push(`趋势快照 ${batch.perf.trend.length} 点`);
+      diagnosticLines.push(`性能诊断（${batch.perf.samples} 次采样）：${parts.join(' · ')}`);
+    }
   }
   if ($('diagBox')) $('diagBox').hidden = !batch;
   if ($('diagnosticOverview')) $('diagnosticOverview').textContent = diagnosticLines.join('\n');
@@ -641,7 +654,8 @@ function render(batch, archive = history, tasks = savedTasks, nextCloudSync = cl
         const timing = batch.timing || { pageLoadingMs: 0, labelWaitMs: 0, activeReadMs: 0 };
         const totalMs = (Number(timing.pageLoadingMs) || 0) + (Number(timing.labelWaitMs) || 0) + (Number(timing.activeReadMs) || 0);
         const net = batch.networkStats || null;
-        if (totalMs > 0 || net?.available) {
+        const hasPerf = (batch.perf?.samples || 0) > 0;
+        if (totalMs > 0 || net?.available || hasPerf) {
           const fmtSec = (ms) => `${Math.round((Number(ms) || 0) / 1000)}s`;
           const pct = (ms) => totalMs > 0 ? ` (${Math.round(((Number(ms) || 0) / totalMs) * 100)}%)` : '';
           const netWarn = Boolean(net?.rateLimited || (Number(net?.http429) || 0) > 0 || (Number(net?.http403) || 0) > 0);
@@ -654,6 +668,15 @@ function render(batch, archive = history, tasks = savedTasks, nextCloudSync = cl
                 : (net.inFlight || 0) > 0
                   ? `列表请求在途 ${net.inFlight}`
                   : `网络正常 · 已完成 ${net.completed || 0}`;
+          let perfHtml = '';
+          if (hasPerf) {
+            const pm = batch.perf.metrics || {};
+            const avgMs = x => x?.count > 0 ? `${Math.round((x.totalMs / x.count) * 10) / 10}ms` : '—';
+            const maxMs = x => x?.count > 0 ? `${x.maxMs}ms` : '—';
+            const b = batch.perf.batchBytes?.lastBytes;
+            const bytesStr = b == null ? '' : b >= 1048576 ? `${(b / 1048576).toFixed(2)} MB` : b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${b} B`;
+            perfHtml = `<div class="eff-perf-line">性能诊断（${batch.perf.samples} 次）：单次 均 <b>${avgMs(pm.sampleTotal)}</b> / 峰 <b>${maxMs(pm.sampleTotal)}</b> · 写入 均 <b>${avgMs(pm.save)}</b> / 峰 <b>${maxMs(pm.save)}</b> · 解析 均 <b>${avgMs(pm.readCards)}</b>${bytesStr ? ` · 体积 <b>${bytesStr}</b>` : ''}</div>`;
+          }
           effBar.hidden = false;
           effBar.innerHTML = [
             `<span class="eff-chip">有效采集 <b>${fmtSec(timing.activeReadMs)}</b>${pct(timing.activeReadMs)}</span>`,
@@ -662,6 +685,7 @@ function render(batch, archive = history, tasks = savedTasks, nextCloudSync = cl
             `<span class="eff-sep">·</span>`,
             `<span class="eff-chip">页面加载 <b>${fmtSec(timing.pageLoadingMs)}</b>${pct(timing.pageLoadingMs)}</span>`,
             `<span class="eff-net ${netWarn ? 'warn' : ''}">${esc(netText)}</span>`,
+            perfHtml,
           ].join('');
         } else {
           effBar.hidden = true;
