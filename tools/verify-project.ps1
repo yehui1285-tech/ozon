@@ -1,39 +1,11 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
 Push-Location $root
 try {
-  node tools/sync-freight-rules.mjs --check
-  node tools/build-web.mjs --check
-  node tools/test-build-eol.mjs
-  if ($LASTEXITCODE -ne 0) { throw "Build line-ending regression failed" }
-  node tools/test-workbench-core-sync.mjs
-  if ($LASTEXITCODE -ne 0) { throw "Workbench shared core gate failed" }
-  node tools/test-freight-rules.mjs
-  node tools/test-commission-rules.mjs
-  node tools/test-black-price.mjs
-  node tools/test-main-image.mjs
-  node tools/test-task-pricing.mjs
-  node tools/test-sourcing-queue.mjs
-  node tools/test-store-scanner.mjs
-  node tools/test-store-background-integration.mjs
-  if ($LASTEXITCODE -ne 0) { throw "Store/background integration failed" }
-  node tools/test-category-core.mjs
-  node tools/test-category-catalog.mjs
-  if ($LASTEXITCODE -ne 0) { throw "Category data validation failed" }
-  node tools/test-category-scanner.mjs
-  if ($LASTEXITCODE -ne 0) { throw "Category reader tests failed" }
-  node tools/test-category-background.mjs
-  if ($LASTEXITCODE -ne 0) { throw "Category task tests failed" }
-  node tools/test-product-pool.mjs
-  if ($LASTEXITCODE -ne 0) { throw "Product pool tests failed" }
-  node tools/test-quick-pricing.mjs
-  if ($LASTEXITCODE -ne 0) { throw "Quick pricing tests failed" }
-  node tools/test-standalone.mjs
-  if ($LASTEXITCODE -ne 0) { throw "Standalone tests failed" }
-  node tools/test-pricing-core.mjs
-  node tools/test-worker-security.mjs
-  node tools/test-parsing-fixtures.mjs
+  node tools/run-test-suite.mjs
+  if ($LASTEXITCODE -ne 0) { throw "Unified test suite failed" }
+  node --check tools/run-test-suite.mjs
   node --check ozon-erp-collector-extension/background.js
   node --check ozon-erp-collector-extension/black-price-core.js
   node --check ozon-erp-collector-extension/main-image-core.js

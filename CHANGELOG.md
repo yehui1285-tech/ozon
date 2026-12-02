@@ -1,5 +1,15 @@
 # CHANGELOG.md - Ozon 项目续接记录
 
+## 2026-12-02 - 阶段 1 工程整理（纯仓库治理，不升业务版本号、不重装扩展）
+
+- 整理范围（零业务代码改动）：
+  - **状态文档瘦身与无损归档**：将 `PROJECT_STATUS.md` 从 `71,022` 字节精简至 `5,132` 字节，保留当前版本 `V1.89 / 0.7.7`、待验收项、既定下一阶段路线（V1.90 扫描性能诊断 / V1.91 核价规则统一）及入口；将 `V1.59–V1.88`（含 `V1.72–V1.87` 历史待验收记录）共 `66,291` 字节逐字归档至 `docs/history/PROJECT_STATUS-2026-12-02-v159-v188.md` 并在 `docs/history/README.md` 登记。
+  - **统一测试清单（26 项唯一真源）**：新增 `tools/test-suite.json` 与 `tools/run-test-suite.mjs`，将 `package.json` 的 `npm test` 与 `tools/verify-project.ps1` 统一到同一份 26 项检查清单（`verify-project.ps1` / `build-release.ps1` 同步补齐 `1688-core`、`1688-extension`、`sourcing-agent-1688`、`pinduoduo-agent` 回归）；同步更新 `tools/test-1688-extension.mjs`、`tools/test-sourcing-agent-1688.mjs` 对统一清单的校验及 `docs/开发与验收指引.md`。
+  - **换行规范与常规 Git 清理**：新增 `.gitattributes`（默认 `* text=auto eol=lf`、`*.bat`/`*.cmd` 强制 `crlf`、二进制资源声明 `binary`）；核对远端一致后执行常规 `git gc --prune=now` 及 `git fsck --no-progress` 校验（`.git` 由 `233.36 MB` 缩减至 `28.49 MB`，4988 个松散对象打包为 1 个 pack `28.37 MiB`、`garbage: 0`）。
+- 验证与备份：
+  - `npm.cmd test`（`26/26 checks`、`31.42s`）与 `powershell -ExecutionPolicy Bypass -File tools\verify-project.ps1`（`26/26 checks`、`31.14s` + 语法/网页哈希/扩展版本/备份数量检查）全数通过；`git fsck --no-progress` 通过。
+  - 回滚备份：`_备份_20261202_stage1_engineering_hygiene_before`（轮换移除最旧的 V1.85 备份，常规 `_备份_*` 保持 5 个）。
+
 ## 2026-12-02 - V1.89 / 0.7.7 单品快速核价「18% 目标采购上限」方案 A 暖琥珀红线卡（工作台 `V1.89` 本地提交待部署，双版 `0.7.7` 已构建）
 
 - 变更背景与目标：

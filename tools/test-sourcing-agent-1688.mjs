@@ -514,7 +514,9 @@ assert.match(serverSource, /image\/jpeg/);
 assert.match(serverSource, /1024 \* 1024/);
 assert.match(serverSource, /randomUUID/);
 assert.equal(packageJson.scripts["test:sourcing-agent-1688"], "node tools/test-sourcing-agent-1688.mjs");
-assert.match(packageJson.scripts.test, /test-sourcing-agent-1688/);
+const testSuite = JSON.parse(fs.readFileSync(new URL("./test-suite.json", import.meta.url), "utf8"));
+assert.match(packageJson.scripts.test, /run-test-suite/);
+assert.ok(testSuite.some((entry) => Array.isArray(entry.args) && entry.args.includes("tools/test-sourcing-agent-1688.mjs")));
 
 async function startLocalAgent() {
   const port = 20000 + Math.floor(Math.random() * 20000);

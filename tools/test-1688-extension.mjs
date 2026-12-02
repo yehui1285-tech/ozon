@@ -1207,7 +1207,9 @@ assert.match(driverSource, /revision/);
 assert.match(driverSource, /ownedTabId/);
 assert.match(driverSource, /waitForTabComplete/);
 assert.match(driverSource, /chrome\.runtime\.onStartup/);
-assert.match(packageJson.scripts.test, /test-1688-extension/);
+const testSuite = JSON.parse(fs.readFileSync(new URL("./test-suite.json", import.meta.url), "utf8"));
+assert.match(packageJson.scripts.test, /run-test-suite/);
+assert.ok(testSuite.some((entry) => Array.isArray(entry.args) && entry.args.includes("tools/test-1688-extension.mjs")));
 
 console.log("1688 extension tests passed");
 
