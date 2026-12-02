@@ -45,13 +45,23 @@
       const details=document.createElement('div');details.className='qp-price-detail';details.textContent=summary?'真实售价 '+money(summary.trueSale):isDraft&&prefillInfo?.available?'已预填绿标/佣金/运费，待补真实黑标价':'待补齐有效绿标、黑标及定价参数';
       const badge=document.createElement('span');badge.className='qp-price-badge';badge.textContent=summary?({below:'低于真实售价',equal:'等于真实售价',above:'高于真实售价'})[summary.relation]:'待计算';
       price.dataset.relation=summary?.relation||'unknown';price.replaceChildren(label,amount,badge,details);
-      const parts=[];
-      if(value?.maxCost!==null&&value?.maxCost!==undefined)parts.push('18% 目标采购上限 '+money(value.maxCost));
-      else if(isDraft&&prefillInfo?.floorMaxCost!==null&&prefillInfo?.floorMaxCost!==undefined)parts.push('保底参考（黑标=绿标）18% 上限 '+money(prefillInfo.floorMaxCost));
-      if(value?.complete){parts.push('利润 '+money(value.result.profit))}
-      else if(base)parts.push(isDraft&&prefillInfo?.floorMaxCost!=null?'待补真实黑标价（保底仅初筛参考，不作正式核价）':'待补齐有效核价字段');
-      else parts.push('等待插件推送本 SKU 核价数据');
-      q('result').replaceChildren(...parts.map(part=>{const el=document.createElement('div');el.textContent=part;return el}));q('result').classList.toggle('qp-pass',!!value?.meetsTarget);
+      const resultEl=q('result'),hasCeiling=value?.maxCost!==null&&value?.maxCost!==undefined,hasFloor=!hasCeiling&&isDraft&&prefillInfo?.floorMaxCost!==null&&prefillInfo?.floorMaxCost!==undefined,resultNodes=[];
+      if(hasCeiling||hasFloor){
+        resultEl.dataset.mode=hasCeiling?'ceiling':'floor';
+        const main=document.createElement('div');main.className='qp-ceiling-main';
+        const cLabel=document.createElement('span');cLabel.className='qp-ceiling-label';cLabel.textContent=hasCeiling?'18% 目标采购上限':'保底参考（黑标=绿标）18% 上限';
+        const cAmount=document.createElement('strong');cAmount.className='qp-ceiling-amount';cAmount.textContent=money(hasCeiling?value.maxCost:prefillInfo.floorMaxCost);
+        main.append(cLabel,cAmount);resultNodes.push(main);
+      }else{resultEl.dataset.mode='empty'}
+      if(value?.complete){
+        const pill=document.createElement('span');pill.className='qp-profit-pill';pill.dataset.tone=value.meetsTarget?'pass':'under';pill.textContent='利润 '+money(value.result.profit);
+        resultNodes.push(pill);
+      }else{
+        const side=document.createElement('div');side.className='qp-ceiling-side';
+        side.textContent=base?(hasFloor?'待补真实黑标价（保底仅初筛参考，不作正式核价）':'待补齐有效核价字段'):'等待插件推送本 SKU 核价数据';
+        resultNodes.push(side);
+      }
+      resultEl.replaceChildren(...resultNodes);resultEl.classList.toggle('qp-pass',!!value?.meetsTarget);
       const margin=q('margin'),marginLabel=document.createElement('span'),marginValue=document.createElement('strong'),marginBadge=document.createElement('span');
       marginLabel.className='qp-margin-label';marginLabel.textContent='利润率';marginValue.className='qp-margin-value';marginValue.textContent=value?.complete?(value.result.margin*100).toFixed(2)+'%':'—';marginBadge.className='qp-margin-badge';marginBadge.textContent=value?.complete?(value.meetsTarget?'✓ 达标':'未达标'):'待计算';margin.dataset.tone=value?.complete?(value.meetsTarget?'pass':'under'):'pending';margin.replaceChildren(marginLabel,marginValue,marginBadge);
       renderPrefillBanner();

@@ -1,11 +1,15 @@
 # Ozon 当前状态
 
-更新时间：2026-12-02（已完成工作台 V1.88 本地源码提交 `33d78f9` 含内嵌扩展 `v0.7.6`，**待由 Codex 部署上线**；独立分享版 `0.7.6` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
+更新时间：2026-12-02（已完成工作台 V1.89 本地源码提交 `21da356` 含内嵌扩展 `v0.7.7`，**待由 Codex 部署上线**；独立分享版 `0.7.7` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
 用途：新对话快速续接。详细过程按需查 [CHANGELOG](CHANGELOG.md) 和 [历史入口](docs/history/README.md)，不把历史待办当作当前任务。
 
 ## 当前版本与结论
 
-- **V1.88 / 0.7.6（Ozon 商品池 UI UX Pro Max 视觉与交互双线升级；工作台本地提交 `33d78f9` 待上线，无新增 D1 迁移）**：
+- **V1.89 / 0.7.7（单品快速核价「18% 目标采购上限」方案 A 暖琥珀红线卡双线升级；工作台本地提交 `21da356` 待上线，无新增 D1 迁移）**：
+  - **方案 A 暖琥珀红线卡**：[quick-pricing-panel.js](ozon-erp-collector-extension/quick-pricing-panel.js) 与 [quick-pricing-panel.css](ozon-erp-collector-extension/quick-pricing-panel.css)（已通过 `sync-workbench-core.mjs` 同步工作台 [quick-pricing-panel.js](C:/Users/Microsoft/AppData/Local/Temp/ozon-workbench-tls-6438271f99d243b3a9fe30bbbb5a0a60/.sites-checkout/lib/ozon-pool/quick-pricing-panel.js) 与 [quick-pricing-panel.css](C:/Users/Microsoft/AppData/Local/Temp/ozon-workbench-tls-6438271f99d243b3a9fe30bbbb5a0a60/.sites-checkout/app/ozon/pool/quick-pricing-panel.css)）将 `.qp-result` 卡片重构为结构化对比卡：浅琥珀底 `#fffbeb` + 左侧 `4px` 实线 `#d97706`，标签 `12px`（`#92400e`），目标采购上限金额放大至 `22px` 粗体 `#b45309`（`tabular-nums`）；「保底参考（黑标=绿标）18% 上限」自动降级为虚线暖灰边框区分，完整计算利润时右侧渲染达标/未达标圆角利润胶囊（`.qp-profit-pill`）。保留全部原有核价公式、`#000000`/`#a92323`/`#e4f4e8` 高对比颜色及测试契约。
+  - **测试与验证**：`tools/test-quick-pricing.mjs` 新增 `.qp-result[data-mode="ceiling"]`、`.qp-ceiling-amount`、`font-size:22px` 及 `.qp-profit-pill` 达标/未达标断言并通过；`tools\build-release.ps1`、`test-product-pool.mjs`、`test-standalone.mjs`、`test-1688-extension.mjs`、`test-pinduoduo-agent.mjs`、`sync-workbench-core --check` 通过；工作台 `check:ozon-shared`、`tsc --noEmit`、`check-release-version.mjs`（`V1.88 → V1.89`）、`280 / 280` 单测与 `vinext build` 全数通过。双版 SHA-256：工作台扩展 `FF15D67EB4899909F44521F1E3CD9309B8C380E5233F113CCE6D66A27F6C8C0E`；独立分享版 `753853429E962212FBE4697B7BED6D967C6160D3549496D0F1FC14411DDC8E10`（含 `0.7.7` 与 `.qp-ceiling-amount` 且零工作台域/凭证泄漏）。回滚目录 `_备份_20261202_v189_procurement_ceiling_amber_before`（已轮换移除最旧的 V1.84 备份，常规 `_备份_*` 保持 5 份）。
+
+- **V1.88 / 0.7.6（Ozon 商品池 UI UX Pro Max 视觉与交互双线升级；工作台提交 `33d78f9`，V1.89 已包含并延续，无新增 D1 迁移）**：
   - **高密度降噪表格 + 清晰唯一选中态**：个人工作台 [pool-desk.tsx](C:/Users/Microsoft/AppData/Local/Temp/ozon-workbench-tls-6438271f99d243b3a9fe30bbbb5a0a60/.sites-checkout/app/ozon/pool/pool-desk.tsx) / [pool.css](C:/Users/Microsoft/AppData/Local/Temp/ozon-workbench-tls-6438271f99d243b3a9fe30bbbb5a0a60/.sites-checkout/app/ozon/pool/pool.css) 与独立版 [product-pool.html](ozon-erp-collector-extension/product-pool.html) / [product-pool.css](ozon-erp-collector-extension/product-pool.css) / [product-pool.js](ozon-erp-collector-extension/product-pool.js) 同步取消整行彩色铺底，把唯一整行高亮留给正在核价的选中行（`qp-selected` 柔和森绿底 + 左侧 3px 实心竖条）；状态改用语义圆点胶囊下拉框，备注改用静默无框行内输入，SKU 支持点击一键复制，售价/指标右对齐采用 `tabular-nums`，并支持键盘 `↑` / `↓` 切商品。
   - **可搜索设备/批次范围浮层 + 状态分段标签 + 待入池防膨胀**：工作台 [store.ts](C:/Users/Microsoft/AppData/Local/Temp/ozon-workbench-tls-6438271f99d243b3a9fe30bbbb5a0a60/.sites-checkout/lib/ozon-pool/store.ts) 与扩展 [product-pool-idb.js](ozon-erp-collector-extension/product-pool-idb.js) 在既有查询/遍历顺便聚合每批剩余待处理数 `pendingCount` 与全池 `statusCounts`（零额外查询与零 D1 迁移）；状态筛选升级为带计数的分段标签，设备/批次筛选升级为含「按扫描设备胶囊 + 实时搜索 + 活跃待处理 `待处理 X/Y` + 已清完历史折叠区 + 一键清除」的范围浮层；工作台「导入新批次」默认仅显示待入池批次并支持按需切换 `显示已入池 (N)`。
   - **共享单品快速核价三段式重构**：[quick-pricing-panel.js](ozon-erp-collector-extension/quick-pricing-panel.js) 与 [quick-pricing-panel.css](ozon-erp-collector-extension/quick-pricing-panel.css)（已通过 `sync-workbench-core.mjs` 同步工作台）改为固定头卡、中部可滚动（利润率决策卡置顶 + 8 原字段 + 采购成本描边高亮）与底部固定操作栏（全宽 `保存并标记已复核` + `保存核价 / 下一件 → / 淘汰`）；严格保留全部原有核价公式、高对比规则与测试契约。
@@ -145,9 +149,10 @@
 
 ## 当前待验收与已知边界
 
-- **当前 V1.88 / 0.7.6 待线上部署与双版实机验收**：工作台本地源码 `33d78f95248ee1c944f834af14d62db30e7e96a5`（含内嵌扩展 `v0.7.6`，无新增 D1 迁移）待由 Codex 部署上线；覆盖重载 **工作台版 `v0.7.6`** 与 **独立分享版 `0.7.6`** 后，在真实浏览器验收：
-  1. **商品池高密度表格与右侧三段式核价**：确认状态分段标签计数、行内语义状态胶囊与静默备注、SKU 点击复制、键盘 `↑`/`↓` 切商品及右侧顶部固定/中部滚动/底部通栏 `保存并标记已复核` 手感与计算结果；
-  2. **可搜索设备/批次范围浮层与「导入新批次」收敛**：打开范围浮层检索历史日期/设备、验证活跃批次显示 `待处理 X/Y`、已清完批次自动折入「已清完历史批次」，以及导入栏默认仅列待入池批次（勾选显示已入池）。
+- **当前 V1.89 / 0.7.7（含 V1.88 UI 升级）待线上部署与双版实机验收**：工作台本地源码 `21da35689892e3c7ec3c492dc9afa823fcde5842`（基于 V1.88 `33d78f95248ee1c944f834af14d62db30e7e96a5`，含内嵌扩展 `v0.7.7`，无新增 D1 迁移）待由 Codex 部署上线；覆盖重载 **工作台版 `v0.7.7`** 与 **独立分享版 `0.7.7`** 后，在真实浏览器验收：
+  1. **快速核价「18% 目标采购上限」方案 A 暖琥珀红线卡**：核对待填成本、已填达标、超上限未达标与无黑标保底参考 4 种态下，22px 琥珀粗体金额 `#b45309`、虚线保底区分及利润胶囊可读性；
+  2. **商品池高密度表格与右侧三段式核价（V1.88 延续）**：确认状态分段标签计数、行内语义状态胶囊与静默备注、SKU 点击复制、键盘 `↑`/`↓` 切商品及右侧顶部固定/中部滚动/底部通栏 `保存并标记已复核` 手感与计算结果；
+  3. **可搜索设备/批次范围浮层与「导入新批次」收敛（V1.88 延续）**：打开范围浮层检索历史日期/设备、验证活跃批次显示 `待处理 X/Y`、已清完批次自动折入「已清完历史批次」，以及导入栏默认仅列待入池批次（勾选显示已入池）。
 - **当前 V1.87 待实机验收**：工作台源码提交 `1f1d57e`（包括 V1.86）已上线 Revision 115，下载包通过实际核对；覆盖并重新加载浏览器扩展 `0.7.5`。使用 ¥100–300 商品密集类目验证低收益内存保护自动拆段、最小段限制、手动跳过后待续扫、准确状态徽章及已采数据保留。下方历史版本的部署待办仅作旧交接记录，不作为当前发布目标。
 
 - 待线上部署与双版实机验收（V1.81 / 0.6.99，含 V1.80）：工作台本地提交 `4a85e3d`（基于 V1.80 `f34a751`）待 Codex 一并部署上线；覆盖重载 **工作台版 `v0.6.99`** 与 **独立分享版 `0.6.99`** 后，重点在真实 Ozon 页面验收：

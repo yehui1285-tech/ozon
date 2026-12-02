@@ -1,5 +1,20 @@
 # CHANGELOG.md - Ozon 项目续接记录
 
+## 2026-12-02 - V1.89 / 0.7.7 单品快速核价「18% 目标采购上限」方案 A 暖琥珀红线卡（工作台 `V1.89` 本地提交待部署，双版 `0.7.7` 已构建）
+
+- 变更背景与目标：
+  - 按用户对比 Demo 后选定的「方案 A（暖琥珀红线卡，22px 加粗金额）」，提升右侧「单品快速核价」面板内 `18% 目标采购上限` 的视觉抓眼程度，并与上方的利润率决策卡（绿/红）及下方绿标输入框自然区分色相；**100% 保持原核价公式、阈值、防冲突校验与双线隔离逻辑不变，无 D1 迁移**。
+- 关键改动（工作台 `V1.89` + 扩展 + 独立分享版 `0.7.7`）：
+  - **共享快速核价面板方案 A**：`ozon-erp-collector-extension/quick-pricing-panel.js` & `quick-pricing-panel.css`（通过 `sync-workbench-core.mjs` 同步工作台 `lib/ozon-pool/quick-pricing-panel.js` & `app/ozon/pool/quick-pricing-panel.css`）将 `.qp-result` 改造成结构化对比卡：常规采购上限使用暖琥珀底 `#fffbeb` + 左侧 `4px` `#d97706` 竖条，`12px` 标签（`#92400e`）+ `22px` 加粗 `#b45309` 金额（`tabular-nums`）；无黑标「保底参考」态自动切换虚线暖灰边框区分；已算利润时右侧展示圆角利润胶囊（达标绿 / 未达标红）。
+  - **版本与测试**：`0.7.6 → 0.7.7` / `V1.88 → V1.89`；补充 `tools/test-quick-pricing.mjs` 对 `dataset.mode="ceiling"`、`.qp-ceiling-amount`、`font-size:22px`、`color:#b45309` 及 `.qp-profit-pill` 达标/未达标状态的单元测试断言。
+- 验证结果：
+  - `powershell -ExecutionPolicy Bypass -File tools\build-release.ps1`、`git checkout -- local-crop-tool.zip`、`node tools\test-quick-pricing.mjs`、`node tools\test-product-pool.mjs`、`node tools\test-standalone.mjs`、`node tools\test-1688-extension.mjs`、`node tools\test-pinduoduo-agent.mjs` 全数通过；独立分享版 41 文件打包抽检含 `0.7.7` 与 `.qp-ceiling-amount` 且零工作台域名/凭证泄漏。
+  - 工作台 `21da35689892e3c7ec3c492dc9afa823fcde5842`：`sync-workbench-core.mjs --check`、`npm run check:ozon-shared`、`npx tsc --noEmit`、`node scripts/check-release-version.mjs 33d78f95248ee1c944f834af14d62db30e7e96a5`（`V1.88 → V1.89`）、`node --test tests/*.test.mjs`（`280 / 280` 通过）、`npm.cmd run build` 全数通过；无新增 D1 迁移。
+  - 双版扩展 ZIP SHA-256：
+    - `ozon-erp-collector-extension.zip`（与工作台 `lib/ozon/extension-zip.txt` 一致）：`FF15D67EB4899909F44521F1E3CD9309B8C380E5233F113CCE6D66A27F6C8C0E`
+    - `ozon-standalone-extension.zip`：`753853429E962212FBE4697B7BED6D967C6160D3549496D0F1FC14411DDC8E10`
+  - 回滚备份：`_备份_20261202_v189_procurement_ceiling_amber_before`（轮换移除最旧的 V1.84 备份，常规 `_备份_*` 保持 5 个）。
+
 ## 2026-12-02 - V1.88 / 0.7.6 Ozon 商品池 UI UX Pro Max 视觉与交互双线升级（工作台 `V1.88` 本地提交待部署，双版 `0.7.6` 已构建）
 
 - 变更背景与目标：

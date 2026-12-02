@@ -80,7 +80,8 @@ const margin=fixture.querySelector('[data-qp="margin"]'),resultBox=fixture.query
 assert.ok(margin,'利润率必须具有独立卡片');
 assert.match(margin.text(),/23\.81%/);assert.match(margin.text(),/达标/);assert.equal(margin.dataset.tone,'pass');
 assert.doesNotMatch(resultBox.text(),/利润率/);assert.match(resultBox.text(),/利润 ¥15\.37/);
-const costInput=fixture.querySelector('[data-field="cost"]');costInput.value='80';costInput.events.input();assert.equal(margin.dataset.tone,'under');assert.match(margin.text(),/未达标/);
+assert.equal(resultBox.dataset.mode,'ceiling');assert.match(resultBox.querySelector('.qp-ceiling-amount')?.text()||'',/^¥\d+\.\d{2}/);assert.equal(resultBox.querySelector('.qp-profit-pill')?.dataset.tone,'pass');
+const costInput=fixture.querySelector('[data-field="cost"]');costInput.value='80';costInput.events.input();assert.equal(margin.dataset.tone,'under');assert.match(margin.text(),/未达标/);assert.equal(resultBox.querySelector('.qp-profit-pill')?.dataset.tone,'under');
 assert.ok(fixture.querySelector('[data-field="source"]'),'必须保留货源链接 / 备注字段');
 assert.equal(fixture.querySelector('[data-field="note"]'),null,'已精简掉独立核价备注输入框');
 assert.match(fixture.text(),/货源链接 \/ 备注/);
@@ -116,6 +117,8 @@ const styles=fs.readFileSync('ozon-erp-collector-extension/quick-pricing-panel.c
 for(const selector of ['qp-price-label','qp-price-badge','qp-price-detail'])assert.match(styles,new RegExp(`\\.${selector}\\{[^}]*color:#000000(?:;|})`));
 assert.match(styles,/\.qp-price-amount\{[^}]*color:#a92323/);
 assert.match(styles,/\.qp-panel input\[data-field="green"\]\{[^}]*background:#e4f4e8/);
+assert.match(styles,/\.qp-result\[data-mode="ceiling"\]\{[^}]*background:#fffbeb/);
+assert.match(styles,/\.qp-ceiling-amount\{[^}]*font-size:22px[^}]*color:#b45309/);
 
 // Verify highResImageUrl image upgrade helper.
 vm.runInContext(fs.readFileSync('ozon-erp-collector-extension/store-scanner-core.js','utf8'),context);

@@ -27,8 +27,19 @@
 .qp-panel textarea{height:auto;min-height:54px;padding:7px 9px;font-weight:500}
 .qp-fields{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:0}
 .qp-fields label:last-child{grid-column:1/-1}
-.qp-result{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:9px;background:#f4f7f2;border:1px solid #e3e9e0;font-size:12.5px;font-weight:700;color:#264531;font-variant-numeric:tabular-nums}
+.qp-result{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;background:#f4f7f2;border:1px solid #e3e9e0;font-size:12.5px;font-weight:700;color:#264531;font-variant-numeric:tabular-nums}
 .qp-result.qp-pass{background:#eaf5ec;border-color:#bde0c3;color:#175c31}
+.qp-result[data-mode="ceiling"]{background:#fffbeb;border:1px solid #f0cb78;border-left:4px solid #d97706;color:#92400e}
+.qp-result[data-mode="floor"]{background:#fdfbf4;border:1px dashed #dfd0a8;border-left:4px dashed #c49b45;color:#856845}
+.qp-ceiling-main{display:grid;gap:2px;min-width:0}
+.qp-ceiling-label{font-size:12px;font-weight:700;line-height:1.25;color:#92400e}
+.qp-ceiling-amount{font-size:22px;font-weight:800;line-height:1.12;letter-spacing:-.02em;color:#b45309;font-variant-numeric:tabular-nums}
+.qp-result[data-mode="floor"] .qp-ceiling-label,.qp-result[data-mode="floor"] .qp-ceiling-amount{color:#856845}
+.qp-ceiling-side{flex-shrink:0;text-align:right;font-size:11.5px;font-weight:600;line-height:1.35;color:#856845}
+.qp-result[data-mode="floor"] .qp-ceiling-side{flex:1 1 100%;text-align:left}
+.qp-profit-pill{display:inline-block;padding:4px 9px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
+.qp-profit-pill[data-tone="pass"]{background:#e6f4ea;color:#165b2d;border:1px solid #bfe2c6}
+.qp-profit-pill[data-tone="under"]{background:#fce8e6;color:#a7261e;border:1px solid #f3c4bf}
 .qp-message{padding:7px 10px;border-radius:7px;background:#f0f3ee;color:#255838;font-weight:600;overflow-wrap:anywhere}
 .qp-message.qp-error{background:#fdf1f0;color:#b4332a}
 .qp-actions{display:grid;grid-template-columns:1fr 1fr auto;gap:7px}
