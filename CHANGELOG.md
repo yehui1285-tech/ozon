@@ -6,9 +6,10 @@
   - `manifest.json` & `category-background.js`：声明只读 `webRequest` 权限，按标签页聚合观测 Ozon 列表接口（`composer-api` / `entrypoint-api`）在途请求数（`inFlight`）、HTTP 429/403 及 `Retry-After` 响应头（不存内容/Cookie/参数）；通过 `categorySample` / `categoryWait` 回传 `network` 快照，429 新增写入 `rate_limited_429` 诊断事件；聚合 `task.timing` / `batch.timing` 并在运行诊断 JSON 导出 `timing` 与 `network`。
   - `category-scanner.js`：新增小步预加载（前台仅等 3 秒红标稳定确认时允许下推 `0.40` 屏露出下一排，以最早未判定位置锚点限幅最多领先 `0.75` 屏）；响应 `network.rateLimited` 按 `Retry-After` 自动退避等待，页底存在 `inFlight > 0` 时暂缓翻页/结束判定；按等待阶段归属精确统计 `pageLoadingMs` / `labelWaitMs` / `activeReadMs`；连续 `>= 2` 屏全已查无待复查时将 `fastSkip` 提速至 `0.95` 屏 / `450ms`。
   - `category.html`、`category.css`、`category.js`：在筛选漏斗下方新增 `#efficiencyBar` 展示有效采集/等待标签/页面加载耗时及占比与实时网络状态徽章。
-- 扩展版本号升级至 `0.7.3`，工作台同步升级 `V1.85`（本地提交 `b3e6a7eaeaa70930994976f0d5ae648a1f044b8a`，待部署上线；无新增 D1 迁移），独立分享版同步构建并验证零工作台泄漏。
+- 扩展版本号升级至 `0.7.3`，工作台同步升级 `V1.85`（源码提交 `b3e6a7eaeaa70930994976f0d5ae648a1f044b8a`，无新增 D1 迁移），独立分享版同步构建并验证零工作台泄漏。
 - 验证：新增 V1.85 小步预加载锚点限幅、429 退避、连续已查加速追赶、耗时上报与网络快照导出回归测试；Ozon 全量 `npm test`、`tools/build-release.ps1` 通过；工作台共享核心锁、`tsc --noEmit`、276/276 单测及 `vinext build` 通过。
 - 双版 SHA-256：工作台扩展 `D2F873517CDDDC32B620CF35A020BDC79156C516FDC1320D90EB89F906CBB65B`；独立版 `E2691D77C0408963FC62A785BAFF48DE3D9FC31BF302D4E33F8F4EED7B652D39`。回滚目录 `_备份_20261202_v185_efficiency_and_network_before`（已轮换移除最旧的 V180 备份，保留最新 5 份）。真实浏览器扫描效率与限流表现待安装后实测验收。
+- 已发布工作台 Revision 114，Deployment ID `appgdep_6b0f7a8b611881918faca192bfea8486`；发布前用户下载完整任务备份，核验 168 条任务。登录后首页显示 V1.85，实际下载 `ozon-erp-collector-extension-v0.7.3.zip`，SHA-256 与本地一致；未执行 D1 迁移。
 
 ## 2026-12-01 - V1.84 / 0.7.2 类目红标识别准确率升级、字段待补全分流与筛选漏斗
 

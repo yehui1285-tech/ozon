@@ -1,11 +1,11 @@
 # Ozon 当前状态
 
-更新时间：2026-12-02（V1.85 / v0.7.3 双版已构建，Ozon 全量测试与工作台 276 项单测及生产构建通过，工作台本地提交 `b3e6a7e` 待部署上线；无新增 D1 迁移；真实浏览器效率与网络监测待实测验收）。
+更新时间：2026-12-02（V1.85 / v0.7.3 双版已构建，工作台已上线 Revision 114，登录后版本与实际下载包 SHA-256 已核验；无新增 D1 迁移；真实浏览器效率与网络监测待实测验收）。
 用途：新对话快速续接。详细过程按需查 [CHANGELOG](CHANGELOG.md) 和 [历史入口](docs/history/README.md)，不把历史待办当作当前任务。
 
 ## 当前版本与结论
 
-- V1.85 / 0.7.3（类目扫描效率、只读网络状态监测与分环节耗时统计；工作台源码 `b3e6a7eaeaa70930994976f0d5ae648a1f044b8a`，待线上部署；无新增 D1 迁移）：
+- V1.85 / 0.7.3（类目扫描效率、只读网络状态监测与分环节耗时统计；工作台源码 `b3e6a7eaeaa70930994976f0d5ae648a1f044b8a`，线上 Revision 114，部署 `appgdep_6b0f7a8b611881918faca192bfea8486`；无新增 D1 迁移）：
   - **小步预加载（锚点限幅）**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 在前台仅等待 3 秒无标稳定确认时，允许提前向下滚动 `0.40` 屏露出下一排商品触发毛子 ERP 预加载，同时以最早未判定位置锚点限幅最多领先 `0.75` 屏，不滚飞也不傻等整屏。
   - **只读 `webRequest` 网络监测**：[manifest.json](ozon-erp-collector-extension/manifest.json) 声明只读 `webRequest` 权限（不引入 `debugger`），[category-background.js](ozon-erp-collector-extension/category-background.js) 按标签页聚合观测 Ozon 列表接口（`composer-api` / `entrypoint-api`）在途请求数（`inFlight`）、HTTP 429/403 及 `Retry-After` 头（不存响应体/Cookie/URL 参数）；遇到 429 时自动退避等待并提示限流，页底存在在途请求时不误判到底。
   - **分环节耗时统计与管理页展示**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 统计 `pageLoadingMs`、`labelWaitMs`、`activeReadMs` 并上报至 `task.timing` / `batch.timing`；管理页 [category.html](ozon-erp-collector-extension/category.html) / [category.js](ozon-erp-collector-extension/category.js) 在 `#efficiencyBar` 展示耗时占比与网络状态徽章，JSON 诊断同步导出 `timing` 与 `network`。
