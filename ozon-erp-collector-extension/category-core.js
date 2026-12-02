@@ -46,6 +46,26 @@
     if(cny)return {currency:'CNY',min:cny.pageMinCny,max:cny.pageMaxCny,...cny};
     return null;
   }
+  function priceSegments(options={}){
+    const raw=options.priceSegmentWidth;
+    if(raw===undefined||raw===null||String(raw).trim()===''||String(raw).trim()==='0')return [];
+    const width=Number(raw),range=pagePriceRange(options);
+    if(!/^\d+$/.test(String(raw).trim())||!Number.isSafeInteger(width)||width<1||width>10000000)throw Error('价格分段宽度须为正整数，0 表示关闭');
+    if(!range)throw Error('启用价格分段须同时设置最低价和最高价');
+    const count=Math.max(1,Math.ceil((range.max-range.min)/width));
+    if(count>100)throw Error('单类目最多 100 个价格段，请增大分段宽度');
+    return Array.from({length:count},(_,i)=>({currency:range.currency,min:range.min+i*width,max:Math.min(range.max,range.min+(i+1)*width)}));
+  }
+  function segmentPlanKey(options={}){
+    const segments=priceSegments(options);
+    if(!segments.length)return '';
+    return [segments[0].currency,segments[0].min,segments.at(-1).max,Number(options.priceSegmentWidth)].join(':');
+  }
+  function segmentOptions(options={},index=0){
+    const segments=priceSegments(options),segment=segments[index];
+    if(!segment)return options;
+    return {...options,...(segment.currency==='RUB'?{pageMinRub:segment.min,pageMaxRub:segment.max}:{pageMinCny:segment.min,pageMaxCny:segment.max})};
+  }
   function urlRange(u){
     const vals=u.searchParams.getAll('currency_price');if(!vals.length)return '';
     const m=vals.length===1&&vals[0].match(/^(\d{1,8})(?:\.0{1,3})?;(\d{1,8})(?:\.0{1,3})?$/);if(!m)return null;
@@ -114,7 +134,8 @@
       perLimitExtra={perCategoryLimit:per};
     }
     if(!pagePriceRange(raw)){} // Ensure mutual-exclusion check runs inside validateOptions
-    return {targetCount,minPrice,maxPrice,...rubPriceExtra,...rubRange(raw),...cnyPageRange(raw),...fxExtra,...perLimitExtra};
+    const segments=priceSegments(raw);
+    return {targetCount,minPrice,maxPrice,...rubPriceExtra,...rubRange(raw),...cnyPageRange(raw),...fxExtra,...perLimitExtra,...(segments.length?{priceSegmentWidth:Number(raw.priceSegmentWidth)}:{})};
   }
   function parseAmountDigits(t){
     if(!/^\d+(?:[.,]\d+)*$/.test(t))return null;
@@ -157,5 +178,5 @@
     if(scanner.classifyShippingRisk([product.name,product.category,product.rawRiskText].filter(Boolean).join('\n')).type==='suspected_prohibited')return false;
     return priceAllowed(product,options);
   }
-  scope.OzonCategoryCore=Object.freeze({keyFromUrl,normalizeUrl,samePage,paginationUrl,nextPageUrl,exactPageUrl,pricePageUrl,rubRange,cnyPageRange,pagePriceRange,parseUrls,validateOptions,priceAllowed,qualifiedProduct,capturedPrice,capturedRubPrice,capturedAnyPrice});
+  scope.OzonCategoryCore=Object.freeze({keyFromUrl,normalizeUrl,samePage,paginationUrl,nextPageUrl,exactPageUrl,pricePageUrl,rubRange,cnyPageRange,pagePriceRange,priceSegments,segmentPlanKey,segmentOptions,parseUrls,validateOptions,priceAllowed,qualifiedProduct,capturedPrice,capturedRubPrice,capturedAnyPrice});
 })(globalThis);

@@ -129,6 +129,11 @@
         </div>
       </div>
 
+      <div class="param-group segment-setup">
+        <label class="param-label" for="priceSegmentWidth"><span>价格分段宽度</span><span class="param-unit">可选 · 默认关闭</span></label>
+        <div class="input-wrap"><input id="priceSegmentWidth" type="number" min="0" max="10000000" step="1" placeholder="不分段（0）" aria-label="价格分段宽度"><span class="input-suffix" id="segmentCurrency">¥</span></div>
+        <p class="segment-help">填写最低价、最高价和分段宽度后，将按价格区间顺序采集；不同段共用本批目标和 SKU 查重。无须分段时留空。</p>
+      </div>
       <div id="rubCnyBar" class="price-helper-bar" hidden>
         <div class="price-helper-left">
           <span id="priceModePill" class="mode-pill"></span>
@@ -197,6 +202,11 @@
       <div id="funnelBar" class="funnel-bar" hidden>
         <div class="funnel-row" id="funnelMetrics"></div>
         <div class="efficiency-row" id="efficiencyBar" hidden></div>
+        <details id="duplicateBox" class="fold-box incomplete-box" hidden>
+          <summary><span id="duplicateTitle">红标重复排除 (0)</span><span class="fold-sub">查看已命中商品及查重来源 · 点击展开 ▾</span></summary>
+          <div class="duplicate-search"><input id="duplicateSearch" inputmode="numeric" maxlength="24" placeholder="筛选 SKU" aria-label="筛选重复商品 SKU"><span id="duplicateCount" role="status"></span></div>
+          <div id="duplicateList" class="incomplete-list"></div>
+        </details>
         <details id="incompleteBox" class="fold-box incomplete-box" hidden>
           <summary>
             <span id="incompleteTitle">红标字段待补全 (0)</span>

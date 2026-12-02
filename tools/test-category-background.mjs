@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.7.3',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.7.4',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -966,7 +966,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.7.3');
+assert.equal(hudSample.hud.version, '0.7.4');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);
@@ -1350,4 +1350,49 @@ assert.equal(timingDiag.timing.pageLoadingMs, 1200);
 assert.equal(timingDiag.timing.labelWaitMs, 3500);
 assert.equal(timingDiag.timing.activeReadMs, 8400);
 assert.equal(typeof timingDiag.network?.available, 'boolean', 'diagnostic exports network status');
+// V1.86: Segment progression uses the exact current price range, retains
+// one category and one batch target, and records duplicate evidence.
+await runner.handle({type:'categoryStop'});
+const segmentUrl = 'https://www.ozon.ru/category/segments-986/';
+const segOpts={targetCount:10,minPriceRub:700,maxPriceRub:4700,pageMinRub:700,pageMaxRub:4700,priceSegmentWidth:2000};
+batch=(await runner.handle({type:'categoryStart',urls:[segmentUrl],...segOpts,confirmArchiveOverflow:true})).batch;
+const firstSegment=segmentUrl+'?currency_price=700.000%3B2700.000';
+const secondSegment=segmentUrl+'?currency_price=2700.000%3B4700.000';
+assert.equal(batch.stores.length,1,'segments do not duplicate category cards');
+assert.equal(batch.stores[0].pageUrl,firstSegment);
+assert.equal(batch.stores[0].priceSegmentIndex,0);
+await runner.onUpdated(batch.tabId,{status:'complete'},{id:batch.tabId,url:firstSegment,status:'complete'});
+assert.equal(sentMessages.filter(x=>x.message.type==='categoryScanStart').at(-1).message.options.pageMaxRub,2700);
+poolFixture.products['98601']={sku:'98601'};
+mockCloudProducts.add('98601'); mockCloudProducts.add('98602');
+context.OzonWorkbenchCloud={async lookupCloudSkus(skus){return {products:Object.fromEntries(skus.filter(s=>mockCloudProducts.has(s)).map(s=>[s,true])),history:{}};}};
+const segProduct=(sku,price)=>({sku,name:'test '+sku,link:'https://www.ozon.ru/product/test-'+sku+'/',price:price+' ₽',qualified:true,shippingRisk:{type:'clear'}});
+const segSample=await runner.handle({type:'categorySample',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:firstSegment,pagePriceConfirmed:true,discoverSkus:['98601','98602','98603'],labelHitSkus:['98601','98602','98603'],observedSkus:['98601','98602','98603'],products:[segProduct('98601',800),segProduct('98602',1000),segProduct('98603',2700)]},{tab:{id:batch.tabId,url:firstSegment}});
+assert.equal(segSample.hud.labelHit,3);
+assert.equal(segSample.hud.duplicate,2);
+assert.equal(segSample.hud.qualified,1);
+const segDiag=(await runner.handle({type:'categoryDiagnostic',batchId:batch.id})).diagnostic;
+assert.deepEqual(Array.from(segDiag.tasks[0].duplicateSources['98601']),['local_pool','cloud_pool']);
+assert.deepEqual(Array.from(segDiag.tasks[0].duplicateSources['98602']),['cloud_pool']);
+const firstAttempt=batch.attemptId,firstTab=batch.tabId;
+await runner.handle({type:'categoryPageDone',batchId:batch.id,attemptId:firstAttempt,categoryUrl:firstSegment,reason:'visible_catalog_end',complete:true,pendingSkus:[]},{tab:{id:firstTab,url:firstSegment}});
+batch=(await runner.handle({type:'categoryGet'})).batch;
+assert.equal(batch.status,'running');
+assert.equal(batch.currentIndex,0);
+assert.equal(batch.stores[0].pageUrl,secondSegment);
+assert.equal(batch.stores[0].priceSegmentIndex,1);
+assert.equal(batch.stores[0].qualifiedCount,1);
+assert.ok(batch.stores[0].observedSkus.includes('98603'));
+await assert.rejects(()=>runner.handle({type:'categorySample',batchId:batch.id,attemptId:firstAttempt,categoryUrl:firstSegment,pagePriceConfirmed:true,products:[]},{tab:{id:firstTab,url:firstSegment}}));
+await runner.handle({type:'categoryPause'});
+await runner.handle({type:'categoryResume'});
+batch=(await runner.handle({type:'categoryGet'})).batch;
+assert.equal(batch.stores[0].pageUrl,secondSegment,'resume preserves the active segment');
+await runner.handle({type:'categorySample',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:secondSegment,pagePriceConfirmed:true,discoverSkus:['98603','98604'],labelHitSkus:['98603','98604'],observedSkus:['98603','98604'],products:[segProduct('98603',2700),segProduct('98604',3800)]},{tab:{id:batch.tabId,url:secondSegment}});
+batch=(await runner.handle({type:'categoryGet'})).batch;
+assert.equal(batch.qualifiedSkuIds.length,2,'shared price boundary SKU cannot be added twice');
+await runner.handle({type:'categoryPageDone',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:secondSegment,reason:'visible_catalog_end',complete:true,pendingSkus:[]},{tab:{id:batch.tabId,url:secondSegment}});
+batch=(await runner.handle({type:'categoryGet'})).batch;
+assert.equal(batch.status,'completed');
+assert.equal(batch.stores[0].priceSegmentsCompleted,2);
 console.log("category background runner tests passed");

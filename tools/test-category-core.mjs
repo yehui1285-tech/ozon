@@ -42,6 +42,15 @@ const rub=c.validateOptions({targetCount:5,minPrice:'20',maxPrice:'100',pageMinR
 assert.deepEqual(rub,{targetCount:5,minPrice:20,maxPrice:100,pageMinRub:500,pageMaxRub:2500});
 for(const bad of [{pageMinRub:'500'},{pageMaxRub:'2500'},{pageMinRub:'500.5',pageMaxRub:2500},{pageMinRub:2500,pageMaxRub:500},{pageMinRub:-1,pageMaxRub:500},{pageMinRub:0,pageMaxRub:10000001}])assert.throws(()=>c.validateOptions({targetCount:5,...bad}));
 const filtered=china+'&currency_price=500.000%3B2500.000';
+// V1.86: segment boundaries overlap only at the exact boundary;
+// incomplete ranges or an excessive segment count are rejected.
+const segmented=c.validateOptions({targetCount:50,pageMinRub:700,pageMaxRub:20000,priceSegmentWidth:2000});
+assert.equal(segmented.priceSegmentWidth,2000);
+assert.deepEqual(c.priceSegments(segmented).map(x=>[x.min,x.max]),[[700,2700],[2700,4700],[4700,6700],[6700,8700],[8700,10700],[10700,12700],[12700,14700],[14700,16700],[16700,18700],[18700,20000]]);
+assert.deepEqual(c.priceSegments(c.validateOptions({targetCount:50,pageMinCny:100,pageMaxCny:350,priceSegmentWidth:100})).map(x=>[x.min,x.max]),[[100,200],[200,300],[300,350]]);
+assert.deepEqual(c.priceSegments(c.validateOptions({targetCount:50,priceSegmentWidth:0})),[]);
+assert.throws(()=>c.validateOptions({targetCount:50,priceSegmentWidth:100}));
+assert.throws(()=>c.validateOptions({targetCount:50,pageMinRub:0,pageMaxRub:1000,priceSegmentWidth:1}));
 const filteredNormal=url+'?currency_price=500.000%3B2500.000';
 assert.equal(c.pricePageUrl(china,rub),filtered);
 assert.equal(c.pricePageUrl(url,rub),filteredNormal);

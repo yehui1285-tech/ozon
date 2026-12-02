@@ -663,6 +663,8 @@
         .chud-icon-btn:hover{background:rgba(255,255,255,.32)}
         .chud-cat{margin-top:8px;padding:0 2px;font-size:12px;font-weight:700;color:#2c3a59;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
         .chud-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}
+        .chud-stats-secondary{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-top:6px}
+        .chud-segment{margin-top:5px;padding:5px 7px;border-radius:7px;background:#eef2ff;color:#364c92;font-weight:600}
         .chud-stat{padding:7px 8px;border-radius:9px;background:#eef2ff;font-size:11px;color:#4a587a}
         .chud-stat strong{display:block;margin-top:2px;font-size:17px;font-variant-numeric:tabular-nums;color:#1b2847}
         .chud-stat.hit{background:#fff0f2;color:#a82b45}.chud-stat.hit strong{color:#a82b45}
@@ -696,10 +698,15 @@
           <span class="chud-head-right"><span data-chud="pos">类目 -/-</span><button type="button" class="chud-icon-btn" data-chud="collapse" title="收起为小条">−</button></span>
         </div>
         <div class="chud-cat" data-chud="catName">准备类目…</div>
+        <div class="chud-segment" data-chud="segment" hidden></div>
         <div class="chud-stats">
           <div class="chud-stat">已查看<strong data-chud="observed">0</strong></div>
           <div class="chud-stat hit">本批新采<strong data-chud="qualified">0</strong></div>
           <div class="chud-stat wait">待复查<strong data-chud="pending">0</strong></div>
+        </div>
+        <div class="chud-stats-secondary" title="本批累计（按类目）：命中包括重复及其他筛除商品">
+          <div class="chud-stat hit">红标命中<strong data-chud="labelHit">—</strong></div>
+          <div class="chud-stat">重复排除<strong data-chud="duplicate">—</strong></div>
         </div>
         <div class="chud-actions">
           <button type="button" class="chud-primary" data-chud="pauseResume">暂停</button>
@@ -789,7 +796,12 @@
       q('ver').textContent=s.version?`v${s.version}`:'';
       q('pos').textContent=`类目 ${s.categoryIndex||1}/${s.categoryTotal||1} · 第${s.pageNum||1}页`;
       q('catName').textContent=s.categoryName||'类目扫描中';
+      const segment=s.priceSegment;
+      q('segment').hidden=!segment;
+      q('segment').textContent=segment?`价格段 ${segment.index+1}/${segment.total} · ${segment.min}–${segment.max} ${segment.currency==='RUB'?'₽':'¥'}`:'';
       q('observed').textContent=String(s.observed||0);
+      q('labelHit').textContent=s.labelHit==null?'—':String(s.labelHit);
+      q('duplicate').textContent=s.duplicate==null?'—':String(s.duplicate);
       q('qualified').textContent=targetText;
       q('pending').textContent=String(s.pending||0);
       q('pillText').textContent=staleMins>=2?`OZON 类目 · ${targetText} · 第${s.pageNum||1}页 · ${staleMins}分无新增`:`OZON 类目 · ${targetText} · 第${s.pageNum||1}页`;

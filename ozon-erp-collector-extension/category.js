@@ -8,6 +8,28 @@ const labels = { running: '运行中', paused: '已暂停', completed: '已完�
 const waitReasons = { catalog_loading: '商品列表仍在加载', hidden_bottom: '页面在后台，列表底部尚未确认', scroll_stalled: '页面滚动暂时停滞', review_pending: '仍有商品字段待复查', list_ambiguous: '商品列表范围不明确', no_new_sku: '本轮尚未发现新商品' };
 const pagePriceStatusLabels = { confirmed: '页面价格筛选已确认', unconfirmed: '页面价格筛选未确认', pending: '页面价格筛选待确认' };
 const diagnosticLabels = { erp_pending: 'ERP待补', erp_conflict: 'ERP冲突', data_pending: '资料待补', no_label: '无标签命中', price_outside: '价格范围外', transport_blocked: '运输受限', accepted: '已接受', batch_duplicate: '本批重复', pool_duplicate: '商品池重复', history_duplicate: '历史重复', target_limit: '达到目标上限', invalid_candidate: '候选无效', eligible: '可入选', unknown: '原因未分类' };
+const duplicateSourceLabels={batch:'本批已采',prior_round:'往轮已采',local_pool:'本机商品池',cloud_pool:'云端商品池缓存',local_history:'本机历史 SKU',cloud_history:'云端历史 SKU 缓存',unknown:'旧记录未区分来源'};
+const duplicateOutcomes=new Set(['pool_duplicate','history_duplicate','batch_duplicate']);
+function duplicateSourceText(sources){return (Array.isArray(sources)&&sources.length?sources:['unknown']).map(s=>duplicateSourceLabels[s]||duplicateSourceLabels.unknown).join(' / ');}
+function renderDuplicateDetails(stores){
+  const box=$('duplicateBox'),title=$('duplicateTitle'),list=$('duplicateList'),count=$('duplicateCount');
+  if(!box||!title||!list||!count)return;
+  const query=String($('duplicateSearch')?.value||'').trim();
+  let total=0, matched=0;
+  const rows=[];
+  for(const task of stores||[])for(const [sku,outcome] of Object.entries(task.diagnosticDecisions||{})){
+    if(!/^\d{1,24}$/.test(sku)||!duplicateOutcomes.has(outcome))continue;
+    total++;
+    if(!box.open||(query&&!sku.includes(query)))continue;
+    matched++;
+    if(rows.length<100)rows.push({sku,task,outcome});
+  }
+  box.hidden=total===0;
+  title.textContent=`红标重复排除 (${total})`;
+  if(!box.open)return;
+  count.textContent=`匹配 ${matched} / ${total} 件${matched>100?'（显示前 100 件；完整明细可导出诊断）':''}`;
+  list.innerHTML=rows.length?rows.map(({sku,task,outcome})=>`<div class="incomplete-item"><div class="incomplete-main"><a class="incomplete-link" href="https://www.ozon.ru/product/${esc(sku)}/" target="_blank" rel="noopener noreferrer">SKU ${esc(sku)}</a><span class="incomplete-meta">${esc(task.name||task.label||task.sellerKey)} · ${esc(diagnosticLabels[outcome])}</span></div><span class="duplicate-source">${esc(duplicateSourceText(task.duplicateSources?.[sku]))}</span></div>`).join(''):'<div class="empty">无匹配重复商品。</div>';
+}
 const sourceInput = () => document.querySelector('[name="catalogSource"]:checked');
 const sourceValue = () => sourceInput()?.value || 'china';
 function setSource(source) { const input = document.querySelector(`[name="catalogSource"][value="${source === 'ordinary' ? 'ordinary' : 'china'}"]`); if (input) input.checked = true; $('catalogAdvanced').open = source === 'ordinary'; }
@@ -50,6 +72,8 @@ function renderTaskCard(task, batch) {
     `标签命中 ${task.labelHitCount ?? '—'}`,
     ...(pagePriceStatus ? [pagePriceStatus] : [])
   ].join(' · ');
+  const segment=task.priceSegments?.[task.priceSegmentIndex];
+  const segmentText=segment?`价格段 ${task.priceSegmentIndex+1}/${task.priceSegments.length} · ${segment.min}–${segment.max} ${segment.currency==='RUB'?'₽':'¥'} · 已结束 ${task.priceSegmentsCompleted||0}/${task.priceSegments.length}`:'';
 
   const isScheduled = batch?.status === 'paused' && Number.isInteger(batch.resumeIndex) && (batch.stores || [])[batch.resumeIndex] === task;
   const isStopped = batch?.status === 'stopped';
@@ -72,6 +96,7 @@ function renderTaskCard(task, batch) {
         </div>
       </details>
     </div>
+    ${segmentText?'<p class="segment-progress">'+esc(segmentText)+'</p>':''}
     ${warnings.length ? `<p class="store-reason">${esc(warnings.join(' · '))}</p>` : ''}
     ${actions}
   </article>`;
@@ -175,6 +200,7 @@ function setPagePriceCurrency(currency, { markDirty = false } = {}) {
   const sym = isRub ? '₽' : '¥';
   if ($('pageMinPrefix')) $('pageMinPrefix').textContent = sym;
   if ($('pageMaxPrefix')) $('pageMaxPrefix').textContent = sym;
+  if ($('segmentCurrency')) $('segmentCurrency').textContent = sym;
   if (!isRub) closeFxEditor();
   if (markDirty) formDirty = true;
   renderRubCnyHint();
@@ -211,6 +237,7 @@ function readFilterOptions() {
   const opt = core.validateOptions({
     targetCount: $('targetCount').value,
     perCategoryLimit: $('perCategoryLimit')?.value,
+    priceSegmentWidth:$('priceSegmentWidth')?.value,
     minPrice: isRub ? null : minVal,
     maxPrice: isRub ? null : maxVal,
     minPriceRub: isRub ? minVal : null,
@@ -224,6 +251,7 @@ function readFilterOptions() {
   return {
     targetCount: opt.targetCount,
     perCategoryLimit: opt.perCategoryLimit ?? null,
+    priceSegmentWidth: opt.priceSegmentWidth ?? 0,
     minPrice: opt.minPrice ?? null,
     maxPrice: opt.maxPrice ?? null,
     minPriceRub: opt.minPriceRub ?? null,
@@ -245,6 +273,7 @@ function readSetupForm() {
 }
 
 function applyOptionPriceFields(opt = {}) {
+  if ($('priceSegmentWidth')) $('priceSegmentWidth').value = opt.priceSegmentWidth || '';
   const spec = unifiedPriceSpec(opt);
   if (!spec) {
     if ($('priceMin')) $('priceMin').value = '';
@@ -280,6 +309,7 @@ function formatFormFilterBrief() {
   } else {
     parts.push('不限价格');
   }
+  if(Number($('priceSegmentWidth')?.value)>0)parts.push(`分段宽度 ${$('priceSegmentWidth').value}`);
   return parts.join(' · ');
 }
 
@@ -312,6 +342,7 @@ function formatTaskOptionsSummary(options = {}) {
   if (options.perCategoryLimit) parts.push(`单类目上限 ${options.perCategoryLimit} 件`);
   const priceText = formatUnifiedPriceText(options);
   if (priceText) parts.push(priceText);
+  if(options.priceSegmentWidth)parts.push(`分段宽度 ${options.priceSegmentWidth}`);
   return parts.join(' · ');
 }
 
@@ -592,6 +623,7 @@ function render(batch, archive = history, tasks = savedTasks, nextCloudSync = cl
           effBar.hidden = true;
         }
       }
+      renderDuplicateDetails(stores);
       const incompleteItems = stores.flatMap(t => (t.incompleteCandidates || []).map(item => ({ ...item, categoryTitle: t.name || t.label || t.sellerKey })));
       const incompleteBox = $('incompleteBox'), incompleteTitle = $('incompleteTitle'), incompleteList = $('incompleteList');
       if (incompleteBox && incompleteTitle && incompleteList) {
@@ -855,6 +887,8 @@ async function exportDiagnostic(batchId) {
 }
 $('exportDiagnostic').onclick = () => { const batchId = $('diagnosticHistory').value || state?.id; if (batchId) void exportDiagnostic(batchId); };
 $('diagnosticHistory').onchange = () => { $('exportDiagnostic').disabled = busy || (!state && !$('diagnosticHistory').value); };
+if($('duplicateBox'))$('duplicateBox').addEventListener('toggle',()=>{if($('duplicateBox').open)renderDuplicateDetails(state?.stores||[])});
+if($('duplicateSearch'))$('duplicateSearch').addEventListener('input',()=>renderDuplicateDetails(state?.stores||[]));
 $('lookupDiagnosticSku').onclick = async () => {
   const sku = $('diagnosticSku').value.trim(), batchId = $('diagnosticHistory').value || state?.id;
   const result = $('diagnosticSkuResult');
@@ -865,7 +899,7 @@ $('lookupDiagnosticSku').onclick = async () => {
     const r = await send({ type: 'categoryDiagnostic', batchId });
     const matches = (r.diagnostic?.tasks || []).filter(t => Object.hasOwn(t.diagnosticDecisions || {}, sku));
     result.textContent = matches.length
-      ? matches.map(t => `${t.key}: ${diagnosticLabels[t.diagnosticDecisions[sku]] || t.diagnosticDecisions[sku]}`).join('；')
+      ? matches.map(t => `${t.key}: ${diagnosticLabels[t.diagnosticDecisions[sku]] || t.diagnosticDecisions[sku]}${duplicateOutcomes.has(t.diagnosticDecisions[sku])?'（'+duplicateSourceText(t.duplicateSources?.[sku])+'）':''}`).join('；')
       : '所选批次未找到该 SKU 的诊断记录（旧批次可能没有按 SKU 记录）';
   } catch (e) { result.textContent = e.message; }
 };
@@ -1046,7 +1080,7 @@ if ($('fxRateInput')) $('fxRateInput').addEventListener('keydown', e => {
 });
 if ($('pageCurrencyRub')) $('pageCurrencyRub').onclick = () => setPagePriceCurrency('RUB', { markDirty: true });
 if ($('pageCurrencyCny')) $('pageCurrencyCny').onclick = () => setPagePriceCurrency('CNY', { markDirty: true });
-for (const id of ['targetCount', 'perCategoryLimit', 'priceMin', 'priceMax']) {
+for (const id of ['targetCount', 'perCategoryLimit', 'priceMin', 'priceMax', 'priceSegmentWidth']) {
   const el = $(id);
   if (el) {
     const onFormEdit = () => { formDirty = true; renderRubCnyHint(); updateContinueHint(); };
