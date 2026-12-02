@@ -1,9 +1,15 @@
 # Ozon 当前状态
 
-更新时间：2026-12-02（V1.87 / v0.7.5 双版已构建、工作台已上线 Revision 115，包含 V1.86；登录后页面版本与实际下载包 SHA-256 已核验；无新增 D1 迁移；真实 Ozon 扫描与界面待实测验收）。
+更新时间：2026-12-02（已完成工作台 V1.88 本地源码提交 `33d78f9` 含内嵌扩展 `v0.7.6`，**待由 Codex 部署上线**；独立分享版 `0.7.6` 已构建；**无新增 D1 迁移**；Ozon 仓库同步推送 `origin/main`）。
 用途：新对话快速续接。详细过程按需查 [CHANGELOG](CHANGELOG.md) 和 [历史入口](docs/history/README.md)，不把历史待办当作当前任务。
 
 ## 当前版本与结论
+
+- **V1.88 / 0.7.6（Ozon 商品池 UI UX Pro Max 视觉与交互双线升级；工作台本地提交 `33d78f9` 待上线，无新增 D1 迁移）**：
+  - **高密度降噪表格 + 清晰唯一选中态**：个人工作台 [pool-desk.tsx](C:/Users/Microsoft/AppData/Local/Temp/ozon-workbench-tls-6438271f99d243b3a9fe30bbbb5a0a60/.sites-checkout/app/ozon/pool/pool-desk.tsx) / [pool.css](C:/Users/Microsoft/AppData/Local/Temp/ozon-workbench-tls-6438271f99d243b3a9fe30bbbb5a0a60/.sites-checkout/app/ozon/pool/pool.css) 与独立版 [product-pool.html](ozon-erp-collector-extension/product-pool.html) / [product-pool.css](ozon-erp-collector-extension/product-pool.css) / [product-pool.js](ozon-erp-collector-extension/product-pool.js) 同步取消整行彩色铺底，把唯一整行高亮留给正在核价的选中行（`qp-selected` 柔和森绿底 + 左侧 3px 实心竖条）；状态改用语义圆点胶囊下拉框，备注改用静默无框行内输入，SKU 支持点击一键复制，售价/指标右对齐采用 `tabular-nums`，并支持键盘 `↑` / `↓` 切商品。
+  - **可搜索设备/批次范围浮层 + 状态分段标签 + 待入池防膨胀**：工作台 [store.ts](C:/Users/Microsoft/AppData/Local/Temp/ozon-workbench-tls-6438271f99d243b3a9fe30bbbb5a0a60/.sites-checkout/lib/ozon-pool/store.ts) 与扩展 [product-pool-idb.js](ozon-erp-collector-extension/product-pool-idb.js) 在既有查询/遍历顺便聚合每批剩余待处理数 `pendingCount` 与全池 `statusCounts`（零额外查询与零 D1 迁移）；状态筛选升级为带计数的分段标签，设备/批次筛选升级为含「按扫描设备胶囊 + 实时搜索 + 活跃待处理 `待处理 X/Y` + 已清完历史折叠区 + 一键清除」的范围浮层；工作台「导入新批次」默认仅显示待入池批次并支持按需切换 `显示已入池 (N)`。
+  - **共享单品快速核价三段式重构**：[quick-pricing-panel.js](ozon-erp-collector-extension/quick-pricing-panel.js) 与 [quick-pricing-panel.css](ozon-erp-collector-extension/quick-pricing-panel.css)（已通过 `sync-workbench-core.mjs` 同步工作台）改为固定头卡、中部可滚动（利润率决策卡置顶 + 8 原字段 + 采购成本描边高亮）与底部固定操作栏（全宽 `保存并标记已复核` + `保存核价 / 下一件 → / 淘汰`）；严格保留全部原有核价公式、高对比规则与测试契约。
+  - 验证与打包：Ozon 全量 `tools\build-release.ps1`、`test-standalone.mjs`、`test-quick-pricing.mjs`、`test-product-pool.mjs`、`test-1688-extension.mjs`、`test-pinduoduo-agent.mjs` 全部通过；工作台 `sync-workbench-core --check`、`check:ozon-shared`、`tsc --noEmit`、`check-release-version.mjs`（`V1.87 → V1.88`）、`280 / 280` 单测与 `vinext build` 全部通过。双版 SHA-256：工作台扩展 `D6CB66CA9AC14C562FF71768F42EB0528E5C69635A5247221B2062AA77769275`；独立分享版 `B26A1858D0B53C038A442B48219FB0C2580C6926ADA8BED8920FFA9D58A1B2E8`（零工作台域/凭证泄漏）。回滚目录 `_备份_20261202_v188_pool_ui_pro_max_and_scope_popover_before`（轮换移除最旧的 V1.83 备份，常规 `_备份_*` 保持 5 份）。
 
 - **V1.87 / 0.7.5（自适应价格段、跳段续扫和采集状态）**：
   - 依据 V1.86 实测 689 件发现、683 件已查、67 件新增；内存重建后 680 件中 679 件重复、仅 1 件 ERP 新就绪而触发低收益保护。分段启用时，确认价格与站点状态正常、达到同段内存重建低收益或次数上限才二分当前段，最小自动子段 10 个当前币种单位；保留前段已采、查重和待查。单类目 200 段、全批 2000 段上限，¥100–2000 / ¥10 可配置为 190 段（6 个类目共 1140 段）。无法继续安全细分时仍暂停。
@@ -139,6 +145,9 @@
 
 ## 当前待验收与已知边界
 
+- **当前 V1.88 / 0.7.6 待线上部署与双版实机验收**：工作台本地源码 `33d78f95248ee1c944f834af14d62db30e7e96a5`（含内嵌扩展 `v0.7.6`，无新增 D1 迁移）待由 Codex 部署上线；覆盖重载 **工作台版 `v0.7.6`** 与 **独立分享版 `0.7.6`** 后，在真实浏览器验收：
+  1. **商品池高密度表格与右侧三段式核价**：确认状态分段标签计数、行内语义状态胶囊与静默备注、SKU 点击复制、键盘 `↑`/`↓` 切商品及右侧顶部固定/中部滚动/底部通栏 `保存并标记已复核` 手感与计算结果；
+  2. **可搜索设备/批次范围浮层与「导入新批次」收敛**：打开范围浮层检索历史日期/设备、验证活跃批次显示 `待处理 X/Y`、已清完批次自动折入「已清完历史批次」，以及导入栏默认仅列待入池批次（勾选显示已入池）。
 - **当前 V1.87 待实机验收**：工作台源码提交 `1f1d57e`（包括 V1.86）已上线 Revision 115，下载包通过实际核对；覆盖并重新加载浏览器扩展 `0.7.5`。使用 ¥100–300 商品密集类目验证低收益内存保护自动拆段、最小段限制、手动跳过后待续扫、准确状态徽章及已采数据保留。下方历史版本的部署待办仅作旧交接记录，不作为当前发布目标。
 
 - 待线上部署与双版实机验收（V1.81 / 0.6.99，含 V1.80）：工作台本地提交 `4a85e3d`（基于 V1.80 `f34a751`）待 Codex 一并部署上线；覆盖重载 **工作台版 `v0.6.99`** 与 **独立分享版 `0.6.99`** 后，重点在真实 Ozon 页面验收：

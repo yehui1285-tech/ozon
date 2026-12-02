@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 let pool = core.emptyPool();
 let offset = 0;
 const pageSize = 50;
-let pageInfo = { items: [], total: 0, scopeTotal: 0, matched: 0, newCount: 0, historyCount: 0, offset: 0, limit: pageSize };
+let pageInfo = { items: [], total: 0, scopeTotal: 0, matched: 0, newCount: 0, historyCount: 0, offset: 0, limit: pageSize, batches: [], statusCounts: null };
 let appliedQuery = core.normalizePageQuery();
 let searchTimer;
 let searchPending = false;
@@ -17,6 +17,10 @@ let batchBusy = false;
 let historyBusy = false;
 let refreshBusy = false;
 let quickStatusBusy = false;
+let scopeCompletedOpen = false;
+let scopeQuery = "";
+let copiedSku = "";
+let copyTimer = null;
 const poolWriteOrLoadBusy = () => batchBusy || historyBusy || refreshBusy || quickStatusBusy || exportBusy || saving.size > 0;
 const poolOperationBusy = () => searchPending || poolWriteOrLoadBusy();
 function toggleSelected(item, checked) { if (checked) { selected.add(item.sku); if (!selectionExpected.has(item.sku)) selectionExpected.set(item.sku, core.productExpectation(item)); } else { selected.delete(item.sku); selectionExpected.delete(item.sku); } }
@@ -34,7 +38,7 @@ async function send(message) {
 }
 function feedback(text, error = false) {
   $("message").textContent = text;
-  $("message").style.color = error ? "#a93232" : "#226247";
+  $("message").style.color = error ? "#b4332a" : "#1f613b";
 }
 const showImagesKey = "ozonPoolShowImages";
 let showImages = (() => { try { return localStorage.getItem(showImagesKey) !== "0"; } catch { return true; } })();
@@ -91,6 +95,11 @@ function closeLightbox() {
   if (lightboxEl) lightboxEl.hidden = true;
 }
 
+function closeScopePopover() {
+  if ($("scopePopover")) $("scopePopover").hidden = true;
+  if ($("scopeTriggerBtn")) $("scopeTriggerBtn").setAttribute("aria-expanded", "false");
+}
+
 function openLightbox(item) {
   const url = core.normalizeImageUrl ? core.normalizeImageUrl(item?.imageUrl) : "";
   if (!url || failedImages.has(url)) return;
@@ -104,7 +113,6 @@ function openLightbox(item) {
     lightboxTitleEl = lightboxEl.querySelector('[data-lb="title"]');
     lightboxEl.querySelector('[data-lb="close"]').addEventListener("click", closeLightbox);
     lightboxEl.addEventListener("click", (e) => { if (e.target === lightboxEl) closeLightbox(); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && lightboxEl && !lightboxEl.hidden) closeLightbox(); });
     document.body.append(lightboxEl);
   }
   const hiRes = core.highResImageUrl ? core.highResImageUrl(url) : url;
@@ -182,13 +190,152 @@ function option(select, value, text) {
 }
 for (const [value, text] of Object.entries(core.statuses)) option($("filter"), value, text);
 
+function renderStatusTabs() {
+  const host = $("statusTabs");
+  if (!host) return;
+  const counts = pageInfo.statusCounts || null;
+  const tabs = [["pending", "待处理", counts?.pending], ["", "全部", counts?.all], ...Object.entries(core.statuses).map(([k, v]) => [k, v, counts?.[k]])];
+  const cur = $("filter")?.value ?? "pending";
+  host.replaceChildren();
+  for (const [key, label, cnt] of tabs) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.role = "tab";
+    btn.className = "status-tab" + (cur === key ? " active" : "");
+    btn.disabled = poolOperationBusy();
+    btn.setAttribute("aria-selected", String(cur === key));
+    btn.textContent = label;
+    if (typeof cnt === "number") {
+      const num = document.createElement("span");
+      num.className = "tab-count";
+      num.textContent = String(cnt);
+      btn.append(num);
+    }
+    btn.addEventListener("click", () => {
+      if (poolOperationBusy() || !$("filter")) return;
+      $("filter").value = key;
+      clearSelection();
+      void refresh(0);
+    });
+    host.append(btn);
+  }
+}
+
+function renderScopePicker() {
+  const triggerBtn = $("scopeTriggerBtn");
+  const triggerText = $("scopeTriggerText");
+  const clearChip = $("scopeClearChip");
+  const caretIcon = $("scopeCaretIcon");
+  const listHost = $("scopeBatchList");
+  const batches = (pageInfo.batches || []).filter(item => Number(item.count) > 0);
+  const currentBatch = $("batchFilter")?.value || appliedQuery.batchId || "";
+
+  if ($("scopeTotalBatchesLabel")) $("scopeTotalBatchesLabel").textContent = `共 ${batches.length} 批`;
+  if (triggerBtn && triggerText && clearChip && caretIcon) {
+    if (!currentBatch) {
+      triggerBtn.classList.remove("active");
+      triggerText.textContent = "全部批次";
+      clearChip.hidden = true;
+      caretIcon.hidden = false;
+    } else {
+      const matchedBatch = batches.find(b => b.id === currentBatch);
+      const prefix = currentBatch.startsWith("category-") ? "类目" : "店铺";
+      const ts = matchedBatch?.updatedAt ? new Date(matchedBatch.updatedAt).toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : currentBatch.slice(0, 14);
+      triggerBtn.classList.add("active");
+      triggerText.textContent = `${prefix} · ${ts}`;
+      clearChip.hidden = false;
+      caretIcon.hidden = true;
+    }
+    triggerBtn.disabled = poolOperationBusy();
+  }
+
+  if (!listHost) return;
+  const sq = scopeQuery.trim().toLowerCase();
+  const filtered = batches.filter(b => {
+    if (!sq) return true;
+    const prefix = String(b.id || "").startsWith("category-") ? "类目" : "店铺";
+    const ts = b.updatedAt ? new Date(b.updatedAt).toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+    return `${prefix} ${ts} ${b.id} ${b.count}件`.toLowerCase().includes(sq);
+  });
+
+  const active = filtered.filter(b => (b.pendingCount ?? b.count) > 0);
+  const completed = filtered.filter(b => (b.pendingCount ?? b.count) === 0);
+  const showCompleted = scopeCompletedOpen || Boolean(sq);
+
+  listHost.replaceChildren();
+  const makeBatchBtn = b => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "scope-batch-item" + (currentBatch === b.id ? " active" : "");
+    const left = document.createElement("div");
+    left.className = "scope-batch-top";
+    const badge = document.createElement("span");
+    badge.className = "pool-source-badge" + (String(b.id || "").startsWith("category-") ? "" : " store");
+    badge.textContent = String(b.id || "").startsWith("category-") ? "类目" : "店铺";
+    const ts = b.updatedAt ? new Date(b.updatedAt).toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : String(b.id || "").slice(0, 16);
+    const label = document.createElement("span");
+    label.textContent = ts;
+    left.append(badge, label);
+
+    const right = document.createElement("span");
+    const pv = b.pendingCount;
+    if (typeof pv === "number" && pv > 0) {
+      right.className = "scope-pending-pill";
+      right.textContent = `待处理 ${pv}/${b.count}`;
+    } else {
+      right.className = "scope-done-pill";
+      right.textContent = pv === 0 ? `✓ 已清完 · ${b.count}件` : `${b.count} 件`;
+    }
+    btn.append(left, right);
+    btn.addEventListener("click", () => {
+      if (poolOperationBusy() || !$("batchFilter")) return;
+      $("batchFilter").value = currentBatch === b.id ? "" : b.id;
+      closeScopePopover();
+      clearSelection();
+      void refresh(0);
+    });
+    return btn;
+  };
+
+  if (active.length) {
+    const t = document.createElement("div");
+    t.className = "scope-group-title";
+    t.innerHTML = `<span>活跃待处理批次</span><span>${active.length} 批</span>`;
+    listHost.append(t, ...active.map(makeBatchBtn));
+  } else if (!completed.length) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "padding:18px;text-align:center;color:#74847a;font-size:12px";
+    empty.textContent = sq ? "未找到匹配批次" : "暂无批次记录";
+    listHost.append(empty);
+  } else {
+    const doneNote = document.createElement("div");
+    doneNote.style.cssText = "padding:8px;color:#74847a;font-size:12px";
+    doneNote.textContent = "待处理批次已全部清完";
+    listHost.append(doneNote);
+  }
+
+  if (completed.length) {
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "scope-collapse-btn";
+    toggleBtn.innerHTML = `<span>已清完历史批次（待处理 0）</span><span>${completed.length} 批 ${showCompleted ? "▾" : "▸"}</span>`;
+    toggleBtn.addEventListener("click", () => {
+      scopeCompletedOpen = !scopeCompletedOpen;
+      renderScopePicker();
+    });
+    listHost.append(toggleBtn);
+    if (showCompleted) listHost.append(...completed.map(makeBatchBtn));
+  }
+}
+
 function render() {
-  const table = document.querySelector('.table'), scrollTop = table?.scrollTop || 0, scrollLeft = table?.scrollLeft || 0;
+  const table = document.querySelector(".table"), scrollTop = table?.scrollTop || 0, scrollLeft = table?.scrollLeft || 0;
   $("total").textContent = pageInfo.total;
   $("newCount").textContent = pageInfo.newCount;
   $("historyCount").textContent = pageInfo.historyCount;
   if ($("matchedCount")) $("matchedCount").textContent = pageInfo.matched;
   if ($("scopeTotalCount")) $("scopeTotalCount").textContent = pageInfo.scopeTotal ?? pageInfo.total;
+  if ($("clearQueryBtn")) $("clearQueryBtn").hidden = !$("query")?.value;
 
   const batchSel = $("batchFilter");
   if (batchSel) {
@@ -209,6 +356,9 @@ function render() {
     if (hasBatch) $("scopeBadge").textContent = "单批次";
   }
 
+  renderStatusTabs();
+  renderScopePicker();
+
   const page = pageInfo.items;
   const visible = new Set(page.map(p => p.sku));
   for (const sku of selected) if (!visible.has(sku)) { selected.delete(sku); selectionExpected.delete(sku); }
@@ -218,7 +368,7 @@ function render() {
     const row = $("rows").insertRow();
     row.dataset.status = p.status;
     row.dataset.sku = p.sku;
-    if (globalThis.ozonLocalQuick?.selectedSku === p.sku) row.classList.add('qp-selected');
+    if (globalThis.ozonLocalQuick?.selectedSku === p.sku) row.classList.add("qp-selected");
 
     row.addEventListener("click", e => {
       if (e.target.closest("input,select,textarea,button,a")) return;
@@ -239,16 +389,32 @@ function render() {
 
     const meta = document.createElement("div");
     meta.className = "pool-product-meta";
-    const skuLine = document.createElement("div");
-    skuLine.className = "sku-line";
-    skuLine.textContent = p.sku;
+    const skuRow = document.createElement("div");
+    skuRow.className = "sku-row";
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "sku-copy-btn" + (copiedSku === p.sku ? " copied" : "");
+    copyBtn.title = "点击复制 SKU";
+    copyBtn.innerHTML = copiedSku === p.sku
+      ? `${p.sku} ✓ 已复制`
+      : `${p.sku}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+    copyBtn.addEventListener("click", e => {
+      e.stopPropagation();
+      if (copyTimer) clearTimeout(copyTimer);
+      navigator.clipboard?.writeText(p.sku).catch(() => {});
+      copiedSku = p.sku;
+      render();
+      copyTimer = setTimeout(() => { if (copiedSku === p.sku) { copiedSku = ""; render(); } }, 1200);
+    });
+    skuRow.append(copyBtn);
+
     const link = document.createElement("a");
     link.textContent = p.title || "商品";
     if (/^https:\/\/www\.ozon\.ru\/product\//i.test(p.link)) { link.href = p.link; link.target = "_blank"; link.rel = "noopener noreferrer"; }
     if (globalThis.ozonLocalQuick) {
       const select = e => globalThis.OzonQuickPricingCore.selectBeforeOpen(e, () => globalThis.ozonLocalQuick.select(p));
-      link.addEventListener('click', select); link.addEventListener('auxclick', select);
-      link.title = '选中此 SKU 并打开 Ozon 商品页';
+      link.addEventListener("click", select); link.addEventListener("auxclick", select);
+      link.title = "选中此 SKU 并打开 Ozon 商品页";
     }
     const subOrigin = document.createElement("div");
     subOrigin.className = "sub-origin-line";
@@ -260,7 +426,7 @@ function render() {
     subOrigin.append(sourceBadge);
     if (catOrStore) subOrigin.append(document.createTextNode(catOrStore));
     if (dateShort) subOrigin.append(document.createTextNode(` · ${dateShort}`));
-    meta.append(skuLine, link, subOrigin);
+    meta.append(skuRow, link, subOrigin);
     wrap.append(meta);
     productCell.append(wrap);
 
@@ -278,7 +444,7 @@ function render() {
     metricsCell.append(priceDiv, subDiv);
     if (p.blocked) {
       const warning = document.createElement("small");
-      warning.className = "weight-warning"; warning.textContent = "运输待复核"; warning.title = p.shippingRisk || "";
+      warning.className = "weight-warning"; warning.textContent = "⚠ 运输待复核"; warning.title = p.shippingRisk || "";
       metricsCell.append(warning);
     }
 
@@ -286,11 +452,28 @@ function render() {
     const statusNoteCell = row.insertCell();
     const statusBox = document.createElement("div");
     statusBox.className = "status-note-cell";
+    const pill = document.createElement("div");
+    pill.className = "status-pill";
+    const dot = document.createElement("span");
+    dot.className = "status-dot";
     const select = document.createElement("select");
     select.setAttribute("aria-label", `${p.sku} 处理状态`);
     for (const [value, text] of Object.entries(core.statuses)) option(select, value, text);
     const draft = drafts.get(p.sku);
     select.value = draft?.status ?? p.status;
+    pill.dataset.st = select.value;
+    const caret = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    caret.setAttribute("viewBox", "0 0 24 24");
+    caret.setAttribute("fill", "none");
+    caret.setAttribute("stroke", "currentColor");
+    caret.setAttribute("stroke-width", "2.4");
+    caret.setAttribute("aria-hidden", "true");
+    caret.classList.add("status-caret");
+    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    poly.setAttribute("points", "6 9 12 15 18 9");
+    caret.append(poly);
+    pill.append(dot, select, caret);
+
     const currentNoteVal = draft?.notes ?? p.notes;
     const notes = currentNoteVal.includes("\n") ? document.createElement("textarea") : document.createElement("input");
     if (notes.tagName === "TEXTAREA") { notes.rows = 2; }
@@ -301,7 +484,7 @@ function render() {
     notes.setAttribute("aria-label", `${p.sku} 备注`);
     const dirtyPrev = document.createElement("small");
     dirtyPrev.className = "dirty-prev";
-    statusBox.append(select, notes, dirtyPrev);
+    statusBox.append(pill, notes, dirtyPrev);
     statusNoteCell.append(statusBox);
 
     // Col 4: 操作
@@ -319,8 +502,9 @@ function render() {
     function showReceipt() {
       const isPending = saving.has(p.sku), error = saveErrors.get(p.sku), isDirty = drafts.has(p.sku);
       select.disabled = notes.disabled = save.disabled = reset.disabled = poolOperationBusy();
-      dirtyPrev.hidden = !(isDirty && select.value !== p.status);
-      if (!dirtyPrev.hidden) dirtyPrev.textContent = `原：${core.statuses[p.status] || "待找品"}（未保存）`;
+      pill.dataset.st = select.value;
+      dirtyPrev.hidden = !isDirty;
+      if (isDirty) dirtyPrev.textContent = select.value !== p.status ? `● 原：${core.statuses[p.status] || "待找品"}（未保存）` : "● 备注已改（未保存）";
       save.hidden = !(isDirty || isPending || error);
       reset.hidden = !(isDirty && !isPending);
       save.textContent = isPending ? "保存中…" : "保存";
@@ -407,6 +591,7 @@ function updateSelection(page) {
   $("query").disabled = poolWriteOrLoadBusy(); $("filter").disabled = poolOperationBusy();
   if ($("source")) $("source").disabled = poolOperationBusy();
   if ($("batchFilter")) $("batchFilter").disabled = poolOperationBusy();
+  if ($("scopeTriggerBtn")) $("scopeTriggerBtn").disabled = poolOperationBusy();
   $("sort").disabled = poolOperationBusy();
   for (const id of ["export", "backup", "exportHistory"]) $(id).disabled = poolOperationBusy();
 }
@@ -439,7 +624,77 @@ function download(name, text, type) {
 if ($("toggleDataDrawer")) $("toggleDataDrawer").addEventListener("click", () => {
   if ($("dataDrawer")) $("dataDrawer").hidden = !$("dataDrawer").hidden;
 });
-$("query").addEventListener("input", () => { if (poolWriteOrLoadBusy()) return; clearTimeout(searchTimer); clearSelection(); searchPending = true; render(); searchTimer = setTimeout(() => void refresh(0), 180); });
+if ($("scopeTriggerBtn")) $("scopeTriggerBtn").addEventListener("click", e => {
+  if (e.target.closest("#scopeClearChip")) {
+    e.stopPropagation();
+    if (poolOperationBusy() || !$("batchFilter")) return;
+    $("batchFilter").value = "";
+    closeScopePopover();
+    clearSelection();
+    void refresh(0);
+    return;
+  }
+  const pop = $("scopePopover");
+  if (!pop) return;
+  const opening = pop.hidden;
+  pop.hidden = !opening;
+  $("scopeTriggerBtn").setAttribute("aria-expanded", String(opening));
+  if (opening) setTimeout(() => $("scopeSearchInput")?.focus(), 20);
+});
+if ($("scopeClearChip")) $("scopeClearChip").addEventListener("keydown", e => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    e.stopPropagation();
+    if (poolOperationBusy() || !$("batchFilter")) return;
+    $("batchFilter").value = "";
+    closeScopePopover();
+    clearSelection();
+    void refresh(0);
+  }
+});
+if ($("scopeSearchInput")) $("scopeSearchInput").addEventListener("input", e => {
+  scopeQuery = e.target.value;
+  if ($("scopeSearchClear")) $("scopeSearchClear").hidden = !scopeQuery;
+  renderScopePicker();
+});
+if ($("scopeSearchClear")) $("scopeSearchClear").addEventListener("click", () => {
+  scopeQuery = "";
+  if ($("scopeSearchInput")) { $("scopeSearchInput").value = ""; $("scopeSearchInput").focus(); }
+  $("scopeSearchClear").hidden = true;
+  renderScopePicker();
+});
+document.addEventListener("click", e => {
+  const pop = $("scopePopover");
+  if (pop && !pop.hidden && !e.target.closest("#scopePicker")) closeScopePopover();
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    closeLightbox();
+    closeScopePopover();
+    return;
+  }
+  const tag = String(document.activeElement?.tagName || "").toUpperCase();
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || (lightboxEl && !lightboxEl.hidden) || ($("scopePopover") && !$("scopePopover").hidden)) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const items = visiblePage();
+    if (!items.length || !globalThis.ozonLocalQuick) return;
+    e.preventDefault();
+    const curIdx = items.findIndex(r => r.sku === globalThis.ozonLocalQuick.selectedSku);
+    const nextIdx = e.key === "ArrowDown" ? (curIdx + 1) % items.length : (curIdx <= 0 ? items.length - 1 : curIdx - 1);
+    const target = items[nextIdx];
+    if (target && globalThis.ozonLocalQuick.select(target)) {
+      document.querySelector(`tr[data-sku="${target.sku}"]`)?.scrollIntoView({ block: "nearest" });
+    }
+  }
+});
+if ($("clearQueryBtn")) $("clearQueryBtn").addEventListener("click", () => {
+  if (poolWriteOrLoadBusy()) return;
+  $("query").value = "";
+  $("clearQueryBtn").hidden = true;
+  clearSelection();
+  void refresh(0);
+});
+$("query").addEventListener("input", () => { if ($("clearQueryBtn")) $("clearQueryBtn").hidden = !$("query").value; if (poolWriteOrLoadBusy()) return; clearTimeout(searchTimer); clearSelection(); searchPending = true; render(); searchTimer = setTimeout(() => void refresh(0), 180); });
 for (const id of ["filter", "source", "batchFilter", "sort"]) if ($(id)) $(id).addEventListener("change", () => { if (poolOperationBusy()) return; clearSelection(); void refresh(0); });
 if ($("showImages")) $("showImages").addEventListener("change", () => { showImages = $("showImages").checked; try { localStorage.setItem(showImagesKey, showImages ? "1" : "0"); } catch {} render(); });
 $("previous").addEventListener("click", () => { if (poolOperationBusy()) return; clearSelection(); void refresh(Math.max(0, offset - pageSize)); });

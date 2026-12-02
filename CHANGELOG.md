@@ -1,5 +1,22 @@
 # CHANGELOG.md - Ozon 项目续接记录
 
+## 2026-12-02 - V1.88 / 0.7.6 Ozon 商品池 UI UX Pro Max 视觉与交互双线升级（工作台 `V1.88` 本地提交待部署，双版 `0.7.6` 已构建）
+
+- 变更背景与目标：
+  - 按 UI UX Pro Max（极简高密度工作台体系 + 深森绿 `#2e523a` + 等宽数字 `tabular-nums`）与用户审阅确认的 Demo 方案，在 **100% 保持现有业务功能、核价公式、防冲突校验与数据隔离不变** 的前提下，同步升级个人工作台 `V1.88` 与独立分享版 `v0.7.6` 商品池页面，并解决多批次积累后筛选下拉膨胀问题。
+- 关键改动（工作台 `V1.88` + 扩展 + 独立分享版 `0.7.6`）：
+  - **共享单品快速核价面板三段式布局**：`quick-pricing-panel.js` & `quick-pricing-panel.css`（同步工作台）重构为「顶部固定商品头卡 + 中部可滚动（利润率决策卡置顶 + 8 原字段）+ 底部固定操作栏（通栏 `保存并标记已复核` + `保存核价 / 下一件 → / 淘汰`）」，严格保留原公式、`#000000`/`#a92323`/`#e4f4e8` 高对比与 `test-quick-pricing.mjs` 契约。
+  - **双端零额外查询统计**：工作台 `lib/ozon-pool/store.ts`（同一 SQL）与扩展 `product-pool-idb.js`（同次 `search` 块遍历）新增各批次剩余待处理件数 `pendingCount` 与全池 `statusCounts`（`all/pending/new/sourcing/review/approved/rejected`），无需 D1 迁移且复用修订号缓存失效机制。
+  - **商品池工作区与可搜索范围浮层**：工作台 `app/ozon/pool/pool-desk.tsx` / `pool.css` 与扩展 `product-pool.html` / `product-pool.css` / `product-pool.js` 同步升级：取消整行彩色铺底、把唯一高亮留给 `qp-selected`（左侧 3px 深森绿竖条 + 柔绿底）、语义小圆点状态胶囊、静默无框行内备注、一键复制 SKU、键盘 `↑/↓` 切商品、状态分段标签栏、可搜索设备/批次范围浮层（活跃待处理 `待处理 X/Y` + 默认折叠 `已清完历史批次` + 一键清除 `×`），以及工作台「导入新批次」默认隐藏已入池批次（支持勾选 `显示已入池 (N)`）。
+  - **版本与测试**：`0.7.5 → 0.7.6` / `V1.87 → V1.88`；补充工作台 `tests/ozon-pool-d1.test.mjs` 对 `pendingCount` 与 `statusCounts` 的断言，以及 `tools/test-standalone.mjs` 对新分段标签与范围浮层断言。
+- 验证结果：
+  - `powershell -ExecutionPolicy Bypass -File tools\build-release.ps1`、`git checkout -- local-crop-tool.zip`、`node tools\test-1688-extension.mjs`、`node tools\test-pinduoduo-agent.mjs` 全数通过；独立分享版 41 文件抽检含新商品池 UI 且零工作台域名/凭证泄漏。
+  - 工作台 `33d78f95248ee1c944f834af14d62db30e7e96a5`：`sync-workbench-core.mjs --check`、`npm run check:ozon-shared`、`npx tsc --noEmit`、`node scripts/check-release-version.mjs 1f1d57e29fd844d326db5b7c29c88bfb368394de`（`V1.87 → V1.88`）、`node --test tests/*.test.mjs`（`280 / 280` 通过）、`npm.cmd run build` 全数通过；无新增 D1 迁移。
+  - 双版扩展 ZIP SHA-256：
+    - `ozon-erp-collector-extension.zip`（与工作台 `lib/ozon/extension-zip.txt` 一致）：`D6CB66CA9AC14C562FF71768F42EB0528E5C69635A5247221B2062AA77769275`
+    - `ozon-standalone-extension.zip`：`B26A1858D0B53C038A442B48219FB0C2580C6926ADA8BED8920FFA9D58A1B2E8`
+  - 回滚备份：`_备份_20261202_v188_pool_ui_pro_max_and_scope_popover_before`（轮换移除最旧的 V1.83 备份，常规 `_备份_*` 保持 5 个）。
+
 ## 2026-12-02 - V1.87 / 0.7.5 自适应价格分段与手动跳段
 
 - 根据 V1.86 运行诊断，¥100–300 段自动内存重建后 680 个发现中 679 为已查、仅 1 件新 ERP 就绪，原低收益保护暂停；已新增的 67 件保留。

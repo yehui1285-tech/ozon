@@ -199,18 +199,25 @@
     });
   }
 
-  async function collectBatches(search) {
+  async function collectBatchesAndStatusCounts(search) {
     const map = new Map();
+    const statusCounts = { all: 0, pending: 0, new: 0, sourcing: 0, review: 0, approved: 0, rejected: 0 };
     let nextRange;
     for (;;) {
       const blocks = await request(search.getAll(nextRange, 16));
       for (const block of blocks) {
         for (const row of Object.values(block.rows)) {
+          statusCounts.all += 1;
+          const isPending = core.matchesStatus(row, "pending");
+          if (isPending) statusCounts.pending += 1;
+          const st = String(row.status || "new");
+          if (Object.hasOwn(statusCounts, st)) statusCounts[st] += 1;
           for (const rawId of (row.batchIds || [])) {
             const id = String(rawId || "");
             if (!id) continue;
-            const cur = map.get(id) || { id, count: 0, updatedAt: "" };
+            const cur = map.get(id) || { id, count: 0, pendingCount: 0, updatedAt: "" };
             cur.count += 1;
+            if (isPending) cur.pendingCount += 1;
             const seen = String(row.lastSeenAt || "");
             if (seen > cur.updatedAt) cur.updatedAt = seen;
             map.set(id, cur);
@@ -220,7 +227,8 @@
       if (blocks.length < 16) break;
       nextRange = IDBKeyRange.lowerBound(blocks[blocks.length - 1].id, true);
     }
-    return [...map.values()].sort((a, b) => (b.updatedAt < a.updatedAt ? -1 : b.updatedAt > a.updatedAt ? 1 : b.id < a.id ? -1 : b.id > a.id ? 1 : 0));
+    const batches = [...map.values()].sort((a, b) => (b.updatedAt < a.updatedAt ? -1 : b.updatedAt > a.updatedAt ? 1 : b.id < a.id ? -1 : b.id > a.id ? 1 : 0));
+    return { batches, statusCounts };
   }
 
   async function matchingPage(listing, search, opts) {
@@ -264,13 +272,13 @@
     const opts = core.normalizePageQuery(raw);
     return transact(await ready(), dataStores, "readonly", async tx => {
       const products = tx.objectStore("products"), listing = tx.objectStore("listing"), search = tx.objectStore("search");
-      const [total, newCount, historyCount, found, batches] = await Promise.all([
+      const [total, newCount, historyCount, found, facetData] = await Promise.all([
         request(products.count()), request(listing.index("newCount").count(1)), request(tx.objectStore("history").count()),
-        matchingPage(listing, search, opts), collectBatches(search),
+        matchingPage(listing, search, opts), collectBatchesAndStatusCounts(search),
       ]);
       const items = await Promise.all(found.keys.map(sku => request(products.get(sku))));
-      const scopeTotal = opts.batchId ? (batches.find(b => b.id === opts.batchId)?.count ?? 0) : total;
-      return { items, total, scopeTotal, matched: found.matched, newCount, historyCount, offset: found.offset, limit: opts.limit, batches };
+      const scopeTotal = opts.batchId ? (facetData.batches.find(b => b.id === opts.batchId)?.count ?? 0) : total;
+      return { items, total, scopeTotal, matched: found.matched, newCount, historyCount, offset: found.offset, limit: opts.limit, batches: facetData.batches, statusCounts: facetData.statusCounts };
     });
   }
 
