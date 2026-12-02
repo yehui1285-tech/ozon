@@ -7,7 +7,8 @@
   - `category-background.js`、`category.html`、`category.css`、`category.js`：沉淀 `task.incompleteCandidates`（补齐入池或被排除后自动移出），新增严格互斥可加总的批次/类目筛选漏斗（`已发现 → ERP 就绪 → 红标命中 = 最终新增 + 重复 + 运输排除 + 价格排除 + 字段待补全`）与管理页 `#funnelBar` / `#incompleteBox` 展示，并在 JSON 运行诊断导出 `funnel` 与 `incompleteCandidates`。
 - 扩展版本号升级至 `0.7.2`，工作台同步升级 `V1.84`（`app/api/ozon/extension/route.ts`、`lib/app-version.ts`、`lib/ozon/extension-zip.txt`、`public/ozon-workbench-nav.js`），独立分享版同步构建并验证零工作台泄漏。
 - 验证：新增 V1.84 视觉红标/Shadow DOM/3 秒观察窗/字段待补全/页底回滚 400px 及漏斗加总回归测试；Ozon 全量 `npm test`、`tools/build-release.ps1` 通过；工作台共享核心锁、`tsc --noEmit`、276/276 单测及生产构建 `vinext build` 通过。无新增 D1 迁移。
-- 双版 SHA-256：工作台扩展 `04AC4F7869A2136EA126D0E33F3BAED825FD4EBEAFF288CDCB3A7BE37EE49CC8`；独立版 `3B4BC02D279641F7760CB8307608689DCC0FE59D5DCDD2A698055FE97DBE2D48`。工作台源提交 `3c73638e9271e5bcbeb3dd033bf81ff5cac2eb16`（待部署上线）。回滚目录 `_备份_20261201_v184_detection_and_funnel_before`（已轮换移除最旧的 V179 备份，保留最新 5 份）。真实浏览器同类目同价格区间对照实测待用户安装后执行。
+- 双版 SHA-256：工作台扩展 `04AC4F7869A2136EA126D0E33F3BAED825FD4EBEAFF288CDCB3A7BE37EE49CC8`；独立版 `3B4BC02D279641F7760CB8307608689DCC0FE59D5DCDD2A698055FE97DBE2D48`。工作台源提交 `3c73638e9271e5bcbeb3dd033bf81ff5cac2eb16`。回滚目录 `_备份_20261201_v184_detection_and_funnel_before`（已轮换移除最旧的 V179 备份，保留最新 5 份）。真实浏览器同类目同价格区间对照实测待用户安装后执行。
+- 2026-12-02 已发布工作台 Revision 113，Deployment ID `appgdep_6b0f70c0591c8191ad5127a3be08bb77`；部署前备份 168 条任务，共享核心 9 个目标校验及生产构建通过。登录后页面显示 V1.84，实际下载 `ozon-erp-collector-extension-v0.7.2.zip` 的 SHA-256 与本地一致。未执行 D1 迁移。
 
 ## 2026-12-01 - V1.83 / 0.7.1 类目持续扫描、减少主动换页与诊断
 

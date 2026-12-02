@@ -1,11 +1,11 @@
 # Ozon 当前状态
 
-更新时间：2026-12-01（V1.84 / v0.7.2 双版已构建，Ozon 全量测试与工作台 276 项单测及生产构建通过，工作台本地提交 `3c73638` 待部署上线；无新增 D1 迁移；同类目同价格区间与 OzonPicker 真机对照验收待执行）。
+更新时间：2026-12-02（V1.84 / v0.7.2 双版已构建，工作台已上线 Revision 113，登录后版本号和实际下载包 SHA-256 已核验；无新增 D1 迁移；同类目同价格区间与 OzonPicker 真机对照验收待执行）。
 用途：新对话快速续接。详细过程按需查 [CHANGELOG](CHANGELOG.md) 和 [历史入口](docs/history/README.md)，不把历史待办当作当前任务。
 
 ## 当前版本与结论
 
-- V1.84 / 0.7.2（类目红标识别准确率升级与筛选漏斗；工作台源码 `3c73638e9271e5bcbeb3dd033bf81ff5cac2eb16`，待线上部署；无新增 D1 迁移）：
+- V1.84 / 0.7.2（类目红标识别准确率升级与筛选漏斗；工作台源码 `3c73638e9271e5bcbeb3dd033bf81ff5cac2eb16`，线上 Revision 113，部署 `appgdep_6b0f70c0591c8191ad5127a3be08bb77`；无新增 D1 迁移）：
   - **红标双引擎识别 + Shadow DOM / 相邻面板兼容**：[category-scanner.js](ozon-erp-collector-extension/category-scanner.js) 保留既有文字匹配，同时引入 HSV 红色背景色（`alpha >= 0.75`、`delta/max >= 0.45`、`hue <= 20 || hue >= 345`）与 `选品标签` 同行几何对齐校验，支持穿透 `maozierp-ui` 的 `shadowRoot` 及 SKU 唯一匹配的紧邻 ERP 面板；排除浅粉/非红底及显式负向文案（`不符合要求/未通过`等）。
   - **无标签 3 秒稳定观察窗**：字段已齐、有销量（`>= 1`）但暂未出现红标的商品在前台等待 `3s`（后台 `5s`）再判 `no_label`，窗口内红标出现立即命中；`暂无数据`、`0` 销量与显式负向标签维持 `0s` 即时放行。
   - **红标字段缺失分流沉淀与筛选漏斗**：完整合规的红标商品仍一步直入商品池；红标命中但缺长宽高/重量/价格等字段的商品不再丢失，沉淀至 `task.incompleteCandidates`（补齐入池或被排除后自动清除），并在管理页 [category.html](ozon-erp-collector-extension/category.html) / [category.js](ozon-erp-collector-extension/category.js) 新增 `#funnelBar` 严格互斥可加总筛选漏斗（`红标命中 = 最终新增 + 重复 + 运输排除 + 价格排除 + 字段待补全`）与「红标字段待补全」折叠清单，JSON 诊断同步导出 `funnel` 与 `incompleteCandidates`。
