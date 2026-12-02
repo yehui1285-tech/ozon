@@ -1,6 +1,7 @@
 (function(scope){
   'use strict';
   const scanner=scope.OzonStoreScannerCore;
+  const PRICE_SEGMENT_LIMIT=200, PRICE_SEGMENT_BATCH_LIMIT=2000;
   function category(url){
     try{
       const u=new URL(String(url||'').trim());
@@ -53,7 +54,7 @@
     if(!/^\d+$/.test(String(raw).trim())||!Number.isSafeInteger(width)||width<1||width>10000000)throw Error('价格分段宽度须为正整数，0 表示关闭');
     if(!range)throw Error('启用价格分段须同时设置最低价和最高价');
     const count=Math.max(1,Math.ceil((range.max-range.min)/width));
-    if(count>100)throw Error('单类目最多 100 个价格段，请增大分段宽度');
+    if(count>PRICE_SEGMENT_LIMIT)throw Error(`单类目最多 ${PRICE_SEGMENT_LIMIT} 个价格段，请增大分段宽度`);
     return Array.from({length:count},(_,i)=>({currency:range.currency,min:range.min+i*width,max:Math.min(range.max,range.min+(i+1)*width)}));
   }
   function segmentPlanKey(options={}){
@@ -65,6 +66,31 @@
     const segments=priceSegments(options),segment=segments[index];
     if(!segment)return options;
     return {...options,...(segment.currency==='RUB'?{pageMinRub:segment.min,pageMaxRub:segment.max}:{pageMinCny:segment.min,pageMaxCny:segment.max})};
+  }
+  function splitPriceSegment(segment,minWidth=10){
+    if(!segment||!['CNY','RUB'].includes(segment.currency)||!Number.isSafeInteger(segment.min)||!Number.isSafeInteger(segment.max)||segment.max-segment.min<2*minWidth)return [];
+    const middle=segment.min+Math.floor((segment.max-segment.min)/2);
+    return [{currency:segment.currency,min:segment.min,max:middle,state:'pending'},{currency:segment.currency,min:middle,max:segment.max,state:'pending'}];
+  }
+  function segmentWidthFromCount(min,max,count){
+    if(count===0)return 0;
+    if(!Number.isSafeInteger(count)||count<1||count>PRICE_SEGMENT_LIMIT)throw Error(`分段数量须为 1–${PRICE_SEGMENT_LIMIT} 的整数，0 表示关闭`);
+    if(!Number.isFinite(min)||!Number.isFinite(max)||min>max)throw Error('按数量分段须同时填写有效最低价和最高价');
+    return Math.max(1,Math.ceil((Math.ceil(max)-Math.floor(min))/count));
+  }
+  function normalizeSegmentSchedule(options={},raw,legacyCompleted=0){
+    const base=priceSegments(options);
+    if(!base.length)return [];
+    const fallback=base.map((s,i)=>({...s,state:!Array.isArray(raw)&&i<legacyCompleted?'ended':'pending'}));
+    if(!Array.isArray(raw)||!raw.length||raw.length>PRICE_SEGMENT_LIMIT)return fallback;
+    const first=base[0],last=base.at(-1);let next=first.min;
+    const result=[];
+    for(const s of raw){
+      if(!s||s.currency!==first.currency||!Number.isSafeInteger(s.min)||!Number.isSafeInteger(s.max)||s.min!==next||s.max<s.min||(s.max===s.min&&(first.min!==last.max||raw.length!==1))||s.max>last.max)return fallback;
+      result.push({currency:s.currency,min:s.min,max:s.max,state:['ended','deferred'].includes(s.state)?s.state:'pending',...(typeof s.checkpointPage==='string'&&s.checkpointPage.length<=600?{checkpointPage:s.checkpointPage}:{})});
+      next=s.max;
+    }
+    return next===last.max?result:fallback;
   }
   function urlRange(u){
     const vals=u.searchParams.getAll('currency_price');if(!vals.length)return '';
@@ -178,5 +204,5 @@
     if(scanner.classifyShippingRisk([product.name,product.category,product.rawRiskText].filter(Boolean).join('\n')).type==='suspected_prohibited')return false;
     return priceAllowed(product,options);
   }
-  scope.OzonCategoryCore=Object.freeze({keyFromUrl,normalizeUrl,samePage,paginationUrl,nextPageUrl,exactPageUrl,pricePageUrl,rubRange,cnyPageRange,pagePriceRange,priceSegments,segmentPlanKey,segmentOptions,parseUrls,validateOptions,priceAllowed,qualifiedProduct,capturedPrice,capturedRubPrice,capturedAnyPrice});
+  scope.OzonCategoryCore=Object.freeze({PRICE_SEGMENT_LIMIT,PRICE_SEGMENT_BATCH_LIMIT,keyFromUrl,normalizeUrl,samePage,paginationUrl,nextPageUrl,exactPageUrl,pricePageUrl,rubRange,cnyPageRange,pagePriceRange,priceSegments,segmentPlanKey,segmentOptions,splitPriceSegment,segmentWidthFromCount,normalizeSegmentSchedule,parseUrls,validateOptions,priceAllowed,qualifiedProduct,capturedPrice,capturedRubPrice,capturedAnyPrice});
 })(globalThis);

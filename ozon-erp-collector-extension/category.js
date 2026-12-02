@@ -4,6 +4,7 @@ let history = [], savedTasks = [], cloudSync = null, pagePriceCurrency = 'CNY', 
 const core = globalThis.OzonCategoryCore;
 const catalog = globalThis.OzonCategoryCatalog;
 let catalogData = null, treeSelection = null, confirmedSource = 'china', draftSelection = null, navPath = [];
+let segmentMode = 'width';
 const labels = { running: '运行中', paused: '已暂停', completed: '已完成', stopped: '已停止', pending: '待开始', loading: '打开页面', scanning: '扫描中', partial: '部分完成', deferred: '待回查', failed: '失败', skipped: '已跳过' };
 const waitReasons = { catalog_loading: '商品列表仍在加载', hidden_bottom: '页面在后台，列表底部尚未确认', scroll_stalled: '页面滚动暂时停滞', review_pending: '仍有商品字段待复查', list_ambiguous: '商品列表范围不明确', no_new_sku: '本轮尚未发现新商品' };
 const pagePriceStatusLabels = { confirmed: '页面价格筛选已确认', unconfirmed: '页面价格筛选未确认', pending: '页面价格筛选待确认' };
@@ -73,14 +74,17 @@ function renderTaskCard(task, batch) {
     ...(pagePriceStatus ? [pagePriceStatus] : [])
   ].join(' · ');
   const segment=task.priceSegments?.[task.priceSegmentIndex];
-  const segmentText=segment?`价格段 ${task.priceSegmentIndex+1}/${task.priceSegments.length} · ${segment.min}–${segment.max} ${segment.currency==='RUB'?'₽':'¥'} · 已结束 ${task.priceSegmentsCompleted||0}/${task.priceSegments.length}`:'';
+  const segments=Array.isArray(task.priceSegments)?task.priceSegments:[];
+  const segmentText=segment?`当前价格段 ${task.priceSegmentIndex+1}/${segments.length} · ${segment.min}–${segment.max} ${segment.currency==='RUB'?'₽':'¥'} · 已完成 ${task.priceSegmentsCompleted||0}/${segments.length}`:'';
+  const deferredSegments=segments.map((range,index)=>({range,index})).filter(({range})=>range?.state==='deferred');
+  const canSkipSegment=batch?.status==='paused'&&batch.stores?.[batch.currentIndex]===task&&segment?.state==='pending';
 
   const isScheduled = batch?.status === 'paused' && Number.isInteger(batch.resumeIndex) && (batch.stores || [])[batch.resumeIndex] === task;
   const isStopped = batch?.status === 'stopped';
   const resumeLabel = isStopped ? '按旧条件续跑此项' : (isScheduled ? '下一次继续' : '从此类目继续');
   const resumeBtnClass = isStopped ? 'compact' : 'soft-primary compact';
   const actions = canManage && runnable && !busy
-    ? `<div class="store-actions">${!targetReached ? `<button type="button" class="${resumeBtnClass}" data-task-action="resume" data-seller-key="${esc(task.sellerKey || '')}">${resumeLabel}</button>` : ''}<button type="button" class="compact" data-task-action="skip" data-seller-key="${esc(task.sellerKey || '')}">跳过</button><button type="button" class="danger compact" data-task-action="remove" data-seller-key="${esc(task.sellerKey || '')}">删除</button></div>`
+    ? `<div class="store-actions">${!targetReached ? `<button type="button" class="${resumeBtnClass}" data-task-action="resume" data-seller-key="${esc(task.sellerKey || '')}">${resumeLabel}</button>` : ''}${canSkipSegment ? '<button type="button" class="compact" data-task-action="skip-segment" data-seller-key="'+esc(task.sellerKey||'')+'">跳过当前价格段</button>' : ''}<button type="button" class="compact" data-task-action="skip" data-seller-key="${esc(task.sellerKey || '')}">跳过类目</button><button type="button" class="danger compact" data-task-action="remove" data-seller-key="${esc(task.sellerKey || '')}">删除</button></div>`
     : '';
 
   return `<article class="store${status === 'scanning' ? ' active' : ''}">
@@ -97,6 +101,7 @@ function renderTaskCard(task, batch) {
       </details>
     </div>
     ${segmentText?'<p class="segment-progress">'+esc(segmentText)+'</p>':''}
+    ${deferredSegments.length?`<div class="deferred-segments">${deferredSegments.map(({range,index})=>`<div class="deferred-segment"><span>待续扫：${esc(range.min)}–${esc(range.max)} ${range.currency==='RUB'?'₽':'¥'}${range.checkpointPage?' · 已保存断点':''}</span>${canManage&&runnable&&!targetReached?`<button type="button" class="compact soft-primary" data-task-action="resume-segment" data-seller-key="${esc(task.sellerKey||'')}" data-segment-index="${index}">续扫此价格段</button>`:''}</div>`).join('')}</div>`:''}
     ${warnings.length ? `<p class="store-reason">${esc(warnings.join(' · '))}</p>` : ''}
     ${actions}
   </article>`;
@@ -205,6 +210,7 @@ function setPagePriceCurrency(currency, { markDirty = false } = {}) {
   if (markDirty) formDirty = true;
   renderRubCnyHint();
   updateContinueHint();
+  segmentPlanPreview();
 }
 
 function unifiedPriceSpec(opt = {}) {
@@ -228,6 +234,44 @@ function formatUnifiedPriceText(opt = {}) {
   return `¥${spec.min ?? '不限'}–¥${spec.max ?? '不限'}`;
 }
 
+function segmentPlanPreview() {
+  const min=parseOptionalNum($('priceMin')),max=parseOptionalNum($('priceMax'));
+  const input=Number($('priceSegmentWidth')?.value||0);
+  const classes=Math.max(1,Math.min(20,(treeSelection?.urls().length||0)+$('urls').value.split(/\r?\n/).filter(x=>x.trim()).length));
+  const perClassLimit=Number(core.PRICE_SEGMENT_LIMIT||200),batchLimit=Number(core.PRICE_SEGMENT_BATCH_LIMIT||2000);
+  const preview=$('segmentPreview'),suggestion=$('segmentSuggestion');
+  if(!Number.isFinite(input)||input<=0||min==null||max==null||max<=min){
+    if(preview)preview.textContent='需同时填写最低价、最高价及分段参数；留空或填 0 则不分段。不同段共用本批目标和 SKU 查重。';
+    if(suggestion){suggestion.hidden=true;suggestion.textContent='';}
+    return;
+  }
+  const actualMin=Math.floor(min),actualMax=Math.ceil(max),span=actualMax-actualMin;
+  let width;
+  try{width=segmentMode==='count'?core.segmentWidthFromCount(min,max,input):Math.ceil(input);}catch(e){if(preview)preview.textContent=e.message;if(suggestion)suggestion.hidden=true;return;}
+  if(!Number.isFinite(width)||width<1)width=1;
+  const perClass=Math.ceil(span/width),total=perClass*classes;
+  if(preview)preview.textContent=`${segmentMode==='count'?'按数量换算为':'每段约'} ${width} ${pagePriceCurrency==='RUB'?'₽':'¥'}；实际每类 ${perClass} 段，共 ${total} 段（所选 ${classes} 个类目，单类最多 ${perClassLimit} 段、本批最多 ${batchLimit} 段）。`;
+  if(suggestion){
+    const cap=Math.min(perClassLimit,Math.floor(batchLimit/classes));
+    const over=perClass>perClassLimit||total>batchLimit;
+    suggestion.hidden=!over;
+    suggestion.textContent=over?`预计超过分段上限。建议每类不超过 ${cap} 段：将每段金额调至至少 ${Math.ceil(span/cap)}，或把分段数量降至 ${cap}。`:'';
+  }
+}
+
+function setSegmentMode(mode){
+  segmentMode=mode==='count'?'count':'width';
+  $('segmentModeWidth').classList.toggle('active',segmentMode==='width');
+  $('segmentModeCount').classList.toggle('active',segmentMode==='count');
+  $('segmentModeWidth').setAttribute('aria-pressed',String(segmentMode==='width'));
+  $('segmentModeCount').setAttribute('aria-pressed',String(segmentMode==='count'));
+  $('priceSegmentWidth').max=String(segmentMode==='count'?(core.PRICE_SEGMENT_LIMIT||200):10000000);
+  $('priceSegmentWidth').step='1';
+  $('priceSegmentWidth').setAttribute('aria-label',segmentMode==='count'?'价格分段数量':'每段价格金额');
+  $('priceSegmentWidth').placeholder=segmentMode==='count'?'不分段（0）':'不分段（0）';
+  segmentPlanPreview();
+}
+
 function readFilterOptions() {
   const minVal = parseOptionalNum($('priceMin')), maxVal = parseOptionalNum($('priceMax'));
   if (Number.isNaN(minVal) || Number.isNaN(maxVal)) throw Error('请输入有效的价格金额');
@@ -237,7 +281,7 @@ function readFilterOptions() {
   const opt = core.validateOptions({
     targetCount: $('targetCount').value,
     perCategoryLimit: $('perCategoryLimit')?.value,
-    priceSegmentWidth:$('priceSegmentWidth')?.value,
+    priceSegmentWidth: segmentMode==='count'?core.segmentWidthFromCount(minVal,maxVal,Number($('priceSegmentWidth')?.value||0)):Number($('priceSegmentWidth')?.value||0),
     minPrice: isRub ? null : minVal,
     maxPrice: isRub ? null : maxVal,
     minPriceRub: isRub ? minVal : null,
@@ -309,7 +353,7 @@ function formatFormFilterBrief() {
   } else {
     parts.push('不限价格');
   }
-  if(Number($('priceSegmentWidth')?.value)>0)parts.push(`分段宽度 ${$('priceSegmentWidth').value}`);
+  if(Number($('priceSegmentWidth')?.value)>0)parts.push(segmentMode==='count'?`约 ${$('priceSegmentWidth').value} 段/类目`:`分段宽度 ${$('priceSegmentWidth').value}`);
   return parts.join(' · ');
 }
 
@@ -332,7 +376,7 @@ function confirmArchiveIfNeeded() {
 function continuationCounts(batch) {
   const stores = Array.isArray(batch?.stores) ? batch.stores : [];
   const isExcluded = t => !t?.url || t.removedFromQueue === true || t.exhausted === true || (t.status === 'skipped' && t.skipReason === '手动跳过');
-  const remainingCount = stores.filter(t => !isExcluded(t) && t.status !== 'completed').length;
+  const remainingCount = stores.filter(t => !isExcluded(t) && (t.status !== 'completed'||t.priceSegments?.some(s=>s.state!=='ended'))).length;
   const resumableCount = stores.filter(t => !isExcluded(t)).length;
   return { remainingCount, resumableCount };
 }
@@ -645,7 +689,10 @@ function render(batch, archive = history, tasks = savedTasks, nextCloudSync = cl
   }
   const updatedTime = formatShortTime(batch?.lastProgressAt || batch?.updatedAt);
   $('summary').textContent = batch ? (updatedTime ? `最近更新 ${updatedTime}` : '') : '暂无批次';
-  $('message').textContent = noNewSkuMinutes >= 2
+  $('message').classList.toggle('batch-paused-message',batch?.status==='paused');
+  $('message').textContent = batch?.status==='paused'
+    ? `批次已暂停${batch.message?` · ${batch.message}`:' · 可继续批次或续扫指定价格段'}`
+    : noNewSkuMinutes >= 2
     ? `采集页仍有响应，已 ${noNewSkuMinutes} 分钟未发现新商品${batch?.pageMode === 'background' ? '（后台可能被限流，建议切回前台）' : ''}`
     : (batch?.message || '');
 
@@ -674,6 +721,12 @@ function render(batch, archive = history, tasks = savedTasks, nextCloudSync = cl
   $('batch').querySelectorAll('[data-task-action]').forEach(button => button.onclick = () => {
     const action = button.dataset.taskAction, sellerKey = button.dataset.sellerKey;
     if (!sellerKey || !state || !['paused', 'stopped'].includes(state.status)) return;
+    if(action==='skip-segment'){void perform({type:'categorySkipSegment',batchId:state.id,sellerKey});return;}
+    if(action==='resume-segment'){
+      const total=(state.stores||[]).reduce((n,item)=>n+Number(item.qualifiedCount||0),0);
+      if(total>=Number(state.options?.targetCount||0))return;
+      void perform({type:'categoryResumeSegment',batchId:state.id,taskIndex:(state.stores||[]).findIndex(item=>item.sellerKey===sellerKey),segmentIndex:Number(button.dataset.segmentIndex)});return;
+    }
     if (action === 'remove' && !confirm('确认从本批队列删除此类目？已采集商品仍保留并计入本批结果。')) return;
     const type = { resume: 'categoryTaskResume', skip: 'categoryTaskSkip', remove: 'categoryTaskRemove' }[action];
     void perform({ type, batchId: state.id, sellerKey });
@@ -1080,10 +1133,23 @@ if ($('fxRateInput')) $('fxRateInput').addEventListener('keydown', e => {
 });
 if ($('pageCurrencyRub')) $('pageCurrencyRub').onclick = () => setPagePriceCurrency('RUB', { markDirty: true });
 if ($('pageCurrencyCny')) $('pageCurrencyCny').onclick = () => setPagePriceCurrency('CNY', { markDirty: true });
+function switchSegmentMode(next){
+  if(next===segmentMode)return;
+  const input=Number($('priceSegmentWidth')?.value||0),min=parseOptionalNum($('priceMin')),max=parseOptionalNum($('priceMax'));
+  if(input>0&&min!=null&&max!=null&&max>min){
+    const limit=Number(core.PRICE_SEGMENT_LIMIT||200),span=max-min;
+    const count=segmentMode==='width'?Math.ceil(span/Math.max(1,input)):Math.min(limit,Math.floor(input));
+    $('priceSegmentWidth').value=String(next==='count'?Math.min(limit,count):Math.ceil(span/Math.max(1,count)));
+  }
+  segmentMode=next;setSegmentMode(next);formDirty=true;
+}
+if($('segmentModeWidth'))$('segmentModeWidth').onclick=()=>switchSegmentMode('width');
+if($('segmentModeCount'))$('segmentModeCount').onclick=()=>switchSegmentMode('count');
+setSegmentMode('width');
 for (const id of ['targetCount', 'perCategoryLimit', 'priceMin', 'priceMax', 'priceSegmentWidth']) {
   const el = $(id);
   if (el) {
-    const onFormEdit = () => { formDirty = true; renderRubCnyHint(); updateContinueHint(); };
+    const onFormEdit = () => { formDirty = true; renderRubCnyHint(); updateContinueHint(); segmentPlanPreview(); };
     el.addEventListener('input', onFormEdit);
     el.addEventListener('change', onFormEdit);
   }

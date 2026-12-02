@@ -10,6 +10,8 @@ const [scannerCore, categoryCore, categoryScanner] = await Promise.all([
 const makeEl = ({ text = '', href = '', cls = '', widget = '', children = [], tag = 'DIV', attrs = {}, src = '', naturalWidth = 0, naturalHeight = 0 } = {}) => {
   const el = { innerText: text, textContent: text, href, className: cls, tagName: tag, parentElement: null, children, hidden: false, currentSrc: src, naturalWidth, naturalHeight, width: naturalWidth, height: naturalHeight,
     getAttribute(name) { return attrs[name] ?? (name === 'data-widget' ? widget : name === 'src' ? src : null); },
+    setAttribute(name, value) { attrs[name] = String(value); },
+    removeAttribute(name) { delete attrs[name]; },
     getBoundingClientRect() { return { width: 200, height: 100, top: 0, bottom: 100 }; },
     contains(other) { return other === this || this.children.some((child) => child.contains(other)); },
     querySelectorAll(selector) { return this.children.flatMap((c) => [...((selector.includes('a[href') && c.tagName === 'A') || (selector === 'img' && c.tagName === 'IMG') ? [c] : []), ...c.querySelectorAll(selector)]); },
@@ -584,6 +586,7 @@ backgroundListener({ type: 'categoryScanStop', batchId: 'hidden-b', attemptId: '
 
 // V1.77-4: Mounted HUD Pause button immediately cancels local scrolling before background replies, and keeps error visible on failure.
 let mockPauseCb = null;
+let hudSkipSegment = false;
 const listenersByKey = new Map();
 const nodesByAttr = new Map();
 const fakeHost = { style: {}, offsetWidth: 304, offsetHeight: 220, getBoundingClientRect: () => ({ left: 18, top: 18 }), appendChild() {} };
@@ -607,7 +610,7 @@ const hudDoc = {
   documentElement: { scrollHeight: 100000, appendChild() {} },
   getElementById: () => null,
   createElement: (tag) => tag === 'section' ? hudBox : fakeHost,
-  querySelectorAll: s => s.includes('tileGridDesktop') ? [catchupObservedList] : [],
+  querySelectorAll: s => s.includes('tileGridDesktop') ? [catchupObservedList] : s.includes('a[href*="/product/"]') ? catchupObservedList.querySelectorAll('a[href*="/product/"]') : [],
   querySelector: () => null,
   addEventListener() {}, removeEventListener() {}
 };
@@ -624,6 +627,7 @@ const hudCtx = {
       onMessage: { addListener(fn) { hudListener = fn; } },
       sendMessage(m, cb) {
         if (m.type === 'categoryPause') { mockPauseCb = cb; return; }
+        if (m.type === 'categorySkipSegment') { hudSkipSegment = true; cb?.({ ok: true }); return; }
         cb?.({ ok: true, hud: { batchId: 'b-hud', status: 'running', pageNum: 1, observed: 1, qualified: 0, targetCount: 10, pending: 0 } });
       }
     }
@@ -631,8 +635,11 @@ const hudCtx = {
 };
 hudCtx.globalThis = hudCtx;
 for (const src of [scannerCore, categoryCore, categoryScanner]) vm.runInNewContext(src, hudCtx);
-hudListener({ type: 'categoryScanStart', batchId: 'b-hud', attemptId: 'hud-1', categoryUrl: hudCtx.location.href }, {}, () => {});
+hudListener({ type: 'categoryScanStart', batchId: 'b-hud', attemptId: 'hud-1', categoryUrl: hudCtx.location.href, skuOutcomes: { '93001': 'accepted' }, hud: { batchId: 'b-hud', status: 'running', priceSegment: { index: 0, total: 2, min: 0, max: 1000, currency: 'RUB' } } }, {}, () => {});
 await new Promise(setImmediate);
+assert.equal(nodesByAttr.get('skipSegment').hidden, false, 'price-segment skip action is visible while a price segment is active');
+assert.equal(observedOnlyCard.children[0].getAttribute('data-ozon-sku-outcome'), 'accepted', 'authoritative accepted outcome appears on the matching product link');
+assert.equal(observedOnlyCard.children[0].getAttribute('data-ozon-sku-outcome-label'), '已采集');
 assert.equal(hudScrollCount, 1);
 assert.equal(hudTimers.size, 1);
 listenersByKey.get('pauseResume:click')();
@@ -641,6 +648,13 @@ assert.equal(nodesByAttr.get('status').textContent, '正在暂停…');
 mockPauseCb({ ok: false, error: '后台拒绝测试错误' });
 assert.equal(nodesByAttr.get('status').textContent, '后台拒绝测试错误', 'HUD error stays visible when background rejects');
 assert.equal(nodesByAttr.get('status').classList.contains('warn'), true);
+listenersByKey.get('skipSegment:click')();
+assert.equal(hudSkipSegment, true, 'price-segment skip action sends categorySkipSegment');
+hudListener({ type: 'categoryHudUpdate', hud: { batchId: 'b-hud', status: 'paused', message: '已暂停：等待价格筛选器确认' } }, {}, () => {});
+assert.equal(nodesByAttr.get('status').textContent, '已暂停：等待价格筛选器确认', 'paused HUD preserves the actual background message');
+hudListener({ type: 'categoryScanStart', batchId: 'b-hud-next', attemptId: 'hud-2', categoryUrl: hudCtx.location.href, skuOutcomes: {}, hud: { batchId: 'b-hud-next', status: 'running' } }, {}, () => {});
+assert.equal(observedOnlyCard.children[0].getAttribute('data-ozon-sku-outcome'), null, 'a different batch cannot inherit old acceptance badges');
+hudListener({ type: 'categoryScanStop', batchId: 'b-hud-next', attemptId: 'hud-2' }, {}, () => {});
 
 // Infinite scroll may inspect hundreds of distinct products without a page switch.
 reported.length = 0;

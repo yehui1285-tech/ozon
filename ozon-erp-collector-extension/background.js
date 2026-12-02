@@ -1297,7 +1297,7 @@ function batchOperation(operation) {
 }
 
 async function assertCategoryInactive(){const snapshot=await OzonCategoryBackground.snapshot();if(snapshot?.batch&&['running','paused'].includes(snapshot.batch.status))throw Error('已有类目选品任务，请先停止类目任务再开始或继续店铺扫描。');}
-const HUD_CATEGORY_ACTIONS = new Set(['categoryPause', 'categoryResume', 'categorySkipCurrent', 'categoryStop', 'categoryOpenManager']);
+const HUD_CATEGORY_ACTIONS = new Set(['categoryPause', 'categoryResume', 'categorySkipCurrent', 'categorySkipSegment', 'categoryStop', 'categoryOpenManager']);
 async function isBoundCategoryTabSender(message, sender) {
   if (!HUD_CATEGORY_ACTIONS.has(message?.type) || !Number.isInteger(sender?.tab?.id)) return false;
   const catBatch = (await chrome.storage.local.get('ozonCategoryBatchV1'))?.ozonCategoryBatchV1;
@@ -1307,7 +1307,7 @@ async function isBoundCategoryTabSender(message, sender) {
   return true;
 }
 async function categoryOperation(message,sender){
-  if(['categoryStart','categoryResume','categoryTaskResume'].includes(message.type)){const store=await getBatch();if(store&&['running','paused'].includes(store.status))throw Error('已有店铺扫描任务，请先停止店铺任务再开始或继续类目选品。');}
+  if(['categoryStart','categoryResume','categoryTaskResume','categoryResumeSegment','categorySkipSegment'].includes(message.type)){const store=await getBatch();if(store&&['running','paused'].includes(store.status))throw Error('已有店铺扫描任务，请先停止店铺任务再开始或继续类目选品。');}
   const fromManager = sender?.url === chrome.runtime.getURL('category.html');
   const fromSample = ['categorySample','categoryPageDone','categoryWait'].includes(message.type);
   if (!fromSample && !fromManager && !(await isBoundCategoryTabSender(message, sender))) throw Error('请从类目选品管理页执行此操作。');

@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.7.4',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.7.5',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -966,7 +966,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.7.4');
+assert.equal(hudSample.hud.version, '0.7.5');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);
@@ -1371,6 +1371,8 @@ const segSample=await runner.handle({type:'categorySample',batchId:batch.id,atte
 assert.equal(segSample.hud.labelHit,3);
 assert.equal(segSample.hud.duplicate,2);
 assert.equal(segSample.hud.qualified,1);
+assert.equal(segSample.skuOutcomes['98601'],'pool_duplicate');
+assert.equal(segSample.skuOutcomes['98603'],'accepted');
 const segDiag=(await runner.handle({type:'categoryDiagnostic',batchId:batch.id})).diagnostic;
 assert.deepEqual(Array.from(segDiag.tasks[0].duplicateSources['98601']),['local_pool','cloud_pool']);
 assert.deepEqual(Array.from(segDiag.tasks[0].duplicateSources['98602']),['cloud_pool']);
@@ -1395,4 +1397,59 @@ await runner.handle({type:'categoryPageDone',batchId:batch.id,attemptId:batch.at
 batch=(await runner.handle({type:'categoryGet'})).batch;
 assert.equal(batch.status,'completed');
 assert.equal(batch.stores[0].priceSegmentsCompleted,2);
+// V1.87: a memory-constrained band splits without marking the parent finished.
+const adaptiveOpts={targetCount:100,minPrice:100,maxPrice:500,pageMinCny:100,pageMaxCny:500,priceSegmentWidth:200};
+batch=(await runner.handle({type:'categoryStart',urls:[segmentUrl],...adaptiveOpts,confirmArchiveOverflow:true})).batch;
+let adaptivePage=batch.stores[0].pageUrl;
+const adaptiveSku='98610';
+await runner.handle({type:'categorySample',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:adaptivePage,pagePriceConfirmed:true,discoverSkus:[adaptiveSku],erpReadySkus:[adaptiveSku],labelHitSkus:[adaptiveSku],observedSkus:[adaptiveSku],products:[{...segProduct(adaptiveSku,120),price:'120 ¥'}]},{tab:{id:batch.tabId,url:adaptivePage}});
+await runner.handle({type:'categoryPageDone',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:adaptivePage,reason:'memory_recycle',pendingSkus:['98611']},{tab:{id:batch.tabId,url:adaptivePage}});
+batch=(await runner.handle({type:'categoryGet'})).batch;
+await runner.handle({type:'categorySample',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:adaptivePage,pagePriceConfirmed:true,observedSkus:[],erpReadySkus:[]},{tab:{id:batch.tabId,url:adaptivePage}});
+await runner.handle({type:'categoryPageDone',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:adaptivePage,reason:'memory_recycle',pendingSkus:['98611']},{tab:{id:batch.tabId,url:adaptivePage}});
+batch=(await runner.handle({type:'categoryGet'})).batch;
+assert.equal(batch.status,'running');
+assert.deepEqual(Array.from(batch.stores[0].priceSegments,x=>[x.min,x.max,x.state]),[[100,200,'pending'],[200,300,'pending'],[300,500,'pending']]);
+assert.equal(batch.stores[0].priceSegmentsCompleted,0);
+assert.equal(batch.qualifiedSkuIds.length,1);
+assert.ok(batch.stores[0].pendingSkus.includes('98611'));
+assert.ok(batch.stores[0].observedSkus.includes(adaptiveSku));
+const oldAdaptiveAttempt=batch.attemptId;
+await runner.handle({type:'categorySkipSegment',batchId:batch.id});
+batch=(await runner.handle({type:'categoryGet'})).batch;
+assert.equal(batch.stores[0].priceSegments[0].state,'deferred');
+assert.equal(batch.stores[0].priceSegmentIndex,1);
+assert.equal(batch.stores[0].priceSegmentsCompleted,0);
+assert.notEqual(batch.attemptId,oldAdaptiveAttempt);
+await runner.handle({type:'categoryPause'});
+await runner.handle({type:'categoryResumeSegment',batchId:batch.id,taskIndex:0,segmentIndex:0});
+batch=(await runner.handle({type:'categoryGet'})).batch;
+assert.equal(batch.stores[0].priceSegmentIndex,0);
+assert.equal(batch.stores[0].priceSegments[0].state,'pending');
+assert.equal(batch.qualifiedSkuIds.length,1);
+await runner.handle({type:'categorySkipSegment',batchId:batch.id});
+batch=(await runner.handle({type:'categoryGet'})).batch;
+await runner.handle({type:'categorySkipSegment',batchId:batch.id});
+batch=(await runner.handle({type:'categoryGet'})).batch;
+await runner.handle({type:'categorySkipSegment',batchId:batch.id});
+batch=(await runner.handle({type:'categoryGet'})).batch;
+assert.equal(batch.status,'paused','all deferred gaps remain explicitly paused instead of completed');
+assert.equal(batch.stores[0].exhausted,false);
+assert.equal(batch.stores[0].priceSegmentsCompleted,0);
+await runner.handle({type:'categoryStop'});
+batch=(await runner.handle({type:'categoryContinueNextRound',batchId:batch.id,targetCount:100,confirmArchiveOverflow:true})).batch;
+assert.deepEqual(Array.from(batch.stores[0].priceSegments,x=>[x.min,x.max,x.state]),[[100,200,'pending'],[200,300,'deferred'],[300,500,'deferred']]);
+assert.ok(batch.stores[0].observedSkus.includes(adaptiveSku));
+assert.ok(batch.stores[0].pendingSkus.includes('98611'),'pending parent price band survives continuation');
+assert.ok(batch.priorQualifiedSkuIds.includes(adaptiveSku));
+// A server on the preceding release may not echo the new schedule. Retain
+// local progress while still respecting a genuine task configuration/reset.
+const adaptiveTask=batch.stores[0],profileStamp='2026-12-02T02:00:00.000Z';
+const scheduleProfile={id:'adaptive-profile-fixture',name:'分段同步',urls:[segmentUrl],options:adaptiveOpts,createdAt:profileStamp,updatedAt:profileStamp,configUpdatedAt:profileStamp,checkpoints:{[adaptiveTask.sellerKey]:{priceSegmentPlanKey:'CNY:100:500:200',priceSegmentRanges:adaptiveTask.priceSegments,priceSegmentIndex:0,priceSegmentsCompleted:0,observedSkus:[adaptiveSku],updatedAt:profileStamp}}};
+await runner.applyMergedTasksState({tasks:[scheduleProfile]});
+const oldServerProfile=JSON.parse(JSON.stringify(scheduleProfile));delete oldServerProfile.options.priceSegmentWidth;delete oldServerProfile.checkpoints[adaptiveTask.sellerKey].priceSegmentRanges;delete oldServerProfile.checkpoints[adaptiveTask.sellerKey].priceSegmentPlanKey;
+await runner.applyMergedTasksState({tasks:[oldServerProfile]});
+const localSchedule=(await runner.exportTasksState()).tasks[0];
+assert.equal(localSchedule.options.priceSegmentWidth,200);
+assert.equal(localSchedule.checkpoints[adaptiveTask.sellerKey].priceSegmentRanges.length,3);
 console.log("category background runner tests passed");

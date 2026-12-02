@@ -637,6 +637,32 @@
   let nativeHidden=false;
   let hudState=null;
   let hudBusy=false;
+  const skuOutcomes=new Map();
+  let skuOutcomeBatchId=null;
+  let skuOutcomeStyleInstalled=false;
+  const skuOutcomeLabels={accepted:'已采集',batch_duplicate:'重复排除',pool_duplicate:'重复排除',history_duplicate:'重复排除',erp_pending:'待复查',data_pending:'待复查',transport_blocked:'运输筛除',price_outside:'价格筛除'};
+  function mergeSkuOutcomes(outcomes){
+    if(!outcomes||typeof outcomes!=='object')return;
+    for(const [sku,outcome] of Object.entries(outcomes))if(/^\d{1,24}$/.test(sku)&&typeof outcome==='string')skuOutcomes.set(sku,outcome);
+    renderSkuOutcomes();
+  }
+  function renderSkuOutcomes(){
+    const doc=globalScope.document;if(!doc?.querySelectorAll)return;
+    if(!skuOutcomeStyleInstalled){
+      const style=doc.createElement?.('style');
+      if(style){style.textContent='a[data-ozon-sku-outcome-label]::after{content:attr(data-ozon-sku-outcome-label);display:inline-block;margin-left:5px;padding:1px 5px;border-radius:999px;background:#eef2ff;color:#475569;font:600 10px/1.5 "Microsoft YaHei",sans-serif;vertical-align:middle;pointer-events:none}a[data-ozon-sku-outcome="accepted"]::after{background:#e7f8ee;color:#237044}a[data-ozon-sku-outcome*="duplicate"]::after{background:#f1f3f6;color:#596273}a[data-ozon-sku-outcome="transport_blocked"]::after{background:#fff0f2;color:#a82b45}a[data-ozon-sku-outcome="price_outside"]::after{background:#fff7df;color:#8a5800}';if(doc.head?.appendChild)doc.head.appendChild(style);else doc.documentElement?.appendChild?.(style);skuOutcomeStyleInstalled=true;}
+    }
+    const anchors=doc.querySelectorAll('a[href*="/product/"]'),chosen=new Map();
+    for(const anchor of anchors){let sku='';try{const u=new URL(anchor.href||anchor.getAttribute?.('href')||'',globalScope.location.href);if(u.origin==='https://www.ozon.ru'&&!u.username&&!u.password)sku=u.pathname.match(/^\/product\/(?:[^/]+-)?(\d{1,24})\/?$/)?.[1]||'';}catch{}
+      const outcome=skuOutcomes.get(sku),label=outcome&&skuOutcomeLabels[outcome];
+      if(!label)continue;
+      const score=String(anchor.textContent||'').trim().length;
+      const old=chosen.get(sku);
+      if(!old||score>old.score)chosen.set(sku,{anchor,outcome,label,score});
+    }
+    const selected=new Map([...chosen.values()].map(v=>[v.anchor,v]));
+    for(const anchor of anchors){const entry=selected.get(anchor),before=anchor.getAttribute?.('data-ozon-sku-outcome');if(entry){if(before!==entry.outcome){anchor.setAttribute?.('data-ozon-sku-outcome',entry.outcome);anchor.setAttribute?.('data-ozon-sku-outcome-label',entry.label);}}else if(before){anchor.removeAttribute?.('data-ozon-sku-outcome');anchor.removeAttribute?.('data-ozon-sku-outcome-label');}}
+  }
   const HUD_POS_KEY='ozonCategoryHudPosV1';
   const HUD_COLLAPSED_KEY='ozonCategoryHudCollapsedV1';
   const canMountHud=()=>typeof globalScope.document?.createElement==='function'&&typeof globalScope.document?.documentElement?.appendChild==='function';
@@ -676,6 +702,7 @@
         .chud-actions .chud-primary{color:#fff;border:0;background:linear-gradient(135deg,#245be9,#746fd9)}
         .chud-actions button.chud-primary:hover:not(:disabled){color:#fff;filter:brightness(1.08);box-shadow:0 4px 12px rgba(36,91,233,.28)}
         .chud-actions .chud-warn{color:#8a5800;background:#fff7df;border-color:#f0cf7b}
+        .chud-actions .chud-segment-skip{color:#43579a;background:#f0f3ff;border-color:#d5dcff}
         .chud-actions button.chud-warn:hover:not(:disabled){color:#6e4500;background:#ffefc2;border-color:#e2b84e}
         .chud-actions .chud-stop{color:#a82b45;background:#fff0f2;border-color:#ffd5de}
         .chud-actions button.chud-stop:hover:not(:disabled){color:#8f1d35;background:#ffe0e6;border-color:#f4a8b8}
@@ -711,6 +738,7 @@
         <div class="chud-actions">
           <button type="button" class="chud-primary" data-chud="pauseResume">暂停</button>
           <button type="button" class="chud-warn" data-chud="skip">跳过类目</button>
+          <button type="button" class="chud-segment-skip" data-chud="skipSegment" hidden>跳过价格段</button>
           <button type="button" class="chud-stop" data-chud="stop">停止</button>
         </div>
         <div class="chud-status" data-chud="status">准备扫描…</div>
@@ -760,9 +788,9 @@
     setCollapsed(collapsed);
     const sendAction=(type,extra={})=>{
       if(hudBusy)return;
-      if(['categoryPause','categoryStop','categorySkipCurrent'].includes(type)){
+      if(['categoryPause','categoryStop','categorySkipCurrent','categorySkipSegment'].includes(type)){
         cancelRun();
-        hudState={...(hudState||{}),actionError:false,statusText:type==='categoryStop'?'正在停止…':type==='categorySkipCurrent'?'正在跳过当前类目…':'正在暂停…'};
+        hudState={...(hudState||{}),actionError:false,statusText:type==='categoryStop'?'正在停止…':type==='categorySkipCurrent'?'正在跳过当前类目…':type==='categorySkipSegment'?'正在跳过当前价格段…':'正在暂停…'};
       }
       hudBusy=true;renderHud(hudState||{});
       globalScope.chrome.runtime.sendMessage({type,batchId:hudState?.batchId,...extra},res=>{
@@ -779,6 +807,7 @@
     };
     q('pauseResume').addEventListener('click',()=>sendAction(hudState?.status==='paused'?'categoryResume':'categoryPause'));
     q('skip').addEventListener('click',()=>sendAction('categorySkipCurrent'));
+    q('skipSegment').addEventListener('click',()=>sendAction('categorySkipSegment'));
     q('stop').addEventListener('click',()=>sendAction('categoryStop'));
     q('manager').addEventListener('click',()=>globalScope.chrome.runtime.sendMessage({type:'categoryOpenManager',batchId:hudState?.batchId},res=>{
       const runtimeErr=globalScope.chrome?.runtime?.lastError?.message||'';
@@ -805,13 +834,13 @@
       q('qualified').textContent=targetText;
       q('pending').textContent=String(s.pending||0);
       q('pillText').textContent=staleMins>=2?`OZON 类目 · ${targetText} · 第${s.pageNum||1}页 · ${staleMins}分无新增`:`OZON 类目 · ${targetText} · 第${s.pageNum||1}页`;
-      const pauseBtn=q('pauseResume'),skipBtn=q('skip'),stopBtn=q('stop');
+      const pauseBtn=q('pauseResume'),skipBtn=q('skip'),skipSegmentBtn=q('skipSegment'),stopBtn=q('stop');
       pauseBtn.textContent=s.status==='paused'?'继续':'暂停';
-      pauseBtn.hidden=done;skipBtn.hidden=done;stopBtn.hidden=done;
-      pauseBtn.disabled=hudBusy;skipBtn.disabled=hudBusy;stopBtn.disabled=hudBusy;
+      pauseBtn.hidden=done;skipBtn.hidden=done;skipSegmentBtn.hidden=done||!segment||segment.state==='deferred'||segment.state==='ended';stopBtn.hidden=done;
+      pauseBtn.disabled=hudBusy;skipBtn.disabled=hudBusy;skipSegmentBtn.disabled=hudBusy;stopBtn.disabled=hudBusy;
       const statusEl=q('status');
       statusEl.classList.toggle('warn',Boolean(s.actionError)||staleMins>=2||(done&&unresolved>0));
-      statusEl.textContent=s.statusText||(staleMins>=2?`采集页仍有响应，已 ${staleMins} 分钟未发现新商品${s.pageHidden?'（后台可能被限流，建议切回前台）':''}`:done&&unresolved>0?`已结束 · 有 ${unresolved} 件 ERP 未就绪`:s.message||(s.status==='paused'?'已暂停，点击继续可恢复扫描':'扫描中…'));
+      statusEl.textContent=(s.status==='paused'&&s.message)||s.statusText||(staleMins>=2?`采集页仍有响应，已 ${staleMins} 分钟未发现新商品${s.pageHidden?'（后台可能被限流，建议切回前台）':''}`:done&&unresolved>0?`已结束 · 有 ${unresolved} 件 ERP 未就绪`:s.message||(s.status==='paused'?'已暂停，点击继续可恢复扫描':'扫描中…'));
       if(s.savedAt)q('saved').textContent=`已保存 ${s.savedAt}`;
     }
     const api={update(next){hudState={...(hudState||{}),...(next||{})};renderHud(hudState);}};
@@ -843,6 +872,8 @@
       reply?.({ok:true,running,...pageState()});if(running)activeRun.wait?.wake();return false;
     }
     if (message?.type !== 'categoryScanStart') return false;
+    if(skuOutcomeBatchId!==message.batchId){skuOutcomes.clear();skuOutcomeBatchId=message.batchId;}
+    mergeSkuOutcomes(message.skuOutcomes||{});
     if(activeRun?.batchId===message.batchId&&activeRun?.attemptId===message.attemptId){if(message.hud)updateCategoryHud(message.hud);reply?.({ok:true,accepted:true});return false;}
     cancelRun();nativeHidden=message.pageNativeHidden===true;const run={batchId:message.batchId,attemptId:message.attemptId,wait:null};activeRun=run;
     if(message.hud||canMountHud())updateCategoryHud(message.hud||{batchId:message.batchId,status:'running',observed:(message.observedSkus||[]).length,pending:(message.pendingSkus||[]).length,statusText:'正在启动类目扫描…'});
@@ -984,6 +1015,7 @@
         ack = await new Promise((resolve) => globalScope.chrome.runtime.sendMessage({ type: 'categorySample', batchId: msg.batchId, attemptId: msg.attemptId, categoryUrl: url,categoryName,products,incompleteCandidates:deltaIncomplete,observedSkus: deltaObserved,reopenedSkus,discoverSkus:deltaDiscover,erpReadySkus:deltaErpReady,labelHitSkus:deltaLabelHit,pendingSkus:[...pending],pendingCount:pending.size,skuDecisions:deltaDecisions,currentPageMetrics:pageMetrics('scanning',heap),...(pendingTiming?{timingDelta:pendingTiming}:{}),compactAck:true,...(rubRange?{pagePriceConfirmed}:{}),...pageState() }, (response) => resolve(response || {})));
         if(activeRun!==run)return;
         if (ack.ok !== true) return done(msg, false, 'sample_not_persisted','','',[...pending]);
+        mergeSkuOutcomes(ack.skuOutcomes);
         if(ack.stop===true||ack.stopped===true||activeRun!==run)return;
         if(typeof ack.pageNativeHidden==='boolean')nativeHidden=ack.pageNativeHidden;
         if(ack.network)lastNetwork=ack.network;

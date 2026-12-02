@@ -130,9 +130,11 @@
       </div>
 
       <div class="param-group segment-setup">
-        <label class="param-label" for="priceSegmentWidth"><span>价格分段宽度</span><span class="param-unit">可选 · 默认关闭</span></label>
-        <div class="input-wrap"><input id="priceSegmentWidth" type="number" min="0" max="10000000" step="1" placeholder="不分段（0）" aria-label="价格分段宽度"><span class="input-suffix" id="segmentCurrency">¥</span></div>
-        <p class="segment-help">填写最低价、最高价和分段宽度后，将按价格区间顺序采集；不同段共用本批目标和 SKU 查重。无须分段时留空。</p>
+        <label class="param-label" for="priceSegmentWidth"><span>价格分段</span><span class="param-unit">可选 · 默认关闭</span></label>
+        <div class="segment-mode" role="group" aria-label="价格分段设置方式"><button id="segmentModeWidth" class="segment-mode-btn active" type="button" aria-pressed="true">按每段金额</button><button id="segmentModeCount" class="segment-mode-btn" type="button" aria-pressed="false">按分段数量</button></div>
+        <div class="input-wrap"><input id="priceSegmentWidth" type="number" min="0" max="10000000" step="1" placeholder="不分段（0）" aria-label="每段价格金额"><span class="input-suffix" id="segmentCurrency">¥</span></div>
+        <p id="segmentPreview" class="segment-help" aria-live="polite">填写最低价、最高价和分段金额后，将按价格区间顺序采集；不同段共用本批目标和 SKU 查重。</p>
+        <p id="segmentSuggestion" class="segment-suggestion" hidden></p>
       </div>
       <div id="rubCnyBar" class="price-helper-bar" hidden>
         <div class="price-helper-left">

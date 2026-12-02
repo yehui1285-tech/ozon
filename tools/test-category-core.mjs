@@ -51,6 +51,15 @@ assert.deepEqual(c.priceSegments(c.validateOptions({targetCount:50,pageMinCny:10
 assert.deepEqual(c.priceSegments(c.validateOptions({targetCount:50,priceSegmentWidth:0})),[]);
 assert.throws(()=>c.validateOptions({targetCount:50,priceSegmentWidth:100}));
 assert.throws(()=>c.validateOptions({targetCount:50,pageMinRub:0,pageMaxRub:1000,priceSegmentWidth:1}));
+assert.equal(c.priceSegments(c.validateOptions({targetCount:100,pageMinCny:100,pageMaxCny:2000,priceSegmentWidth:10})).length,190,'allow explicit 10 yuan bands for 1900 yuan span');
+assert.equal(c.segmentWidthFromCount(100,2000,10),190);
+assert.equal(c.segmentWidthFromCount(100.5,2000.4,10),191,'round actual filter bounds before calculating width');
+assert.throws(()=>c.segmentWidthFromCount(100,2000,201));
+assert.throws(()=>c.segmentWidthFromCount(null,2000,10));
+assert.deepEqual(c.splitPriceSegment({currency:'CNY',min:100,max:300}).map(x=>[x.min,x.max]),[[100,200],[200,300]]);
+assert.deepEqual(c.splitPriceSegment({currency:'CNY',min:100,max:119}),[],'never create automatic sub-bands narrower than 10');
+assert.deepEqual(c.normalizeSegmentSchedule({pageMinCny:100,pageMaxCny:300,priceSegmentWidth:200},[{currency:'CNY',min:100,max:200,state:'deferred'},{currency:'CNY',min:200,max:300,state:'ended'}]).map(x=>x.state),['deferred','ended']);
+assert.deepEqual(c.normalizeSegmentSchedule({pageMinCny:100,pageMaxCny:300,priceSegmentWidth:200},[{currency:'CNY',min:100,max:150,state:'ended'}]).map(x=>x.state),['pending'],'incomplete schedule never omits a price band');
 const filteredNormal=url+'?currency_price=500.000%3B2500.000';
 assert.equal(c.pricePageUrl(china,rub),filtered);
 assert.equal(c.pricePageUrl(url,rub),filteredNormal);

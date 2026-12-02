@@ -128,8 +128,21 @@
     return result;
   }
   function activeSegment(task) { return Array.isArray(task?.priceSegments)?task.priceSegments[task.priceSegmentIndex]:null; }
+  function ensureSegmentStates(task){
+    if(!task?.priceSegments?.length)return;
+    for(const [i,s] of task.priceSegments.entries())if(!['pending','ended','deferred'].includes(s.state))s.state=i<(task.priceSegmentsCompleted||0)?'ended':'pending';
+    task.priceSegmentsCompleted=task.priceSegments.filter(s=>s.state==='ended').length;
+  }
+  function segmentCheckpoint(task){
+    if(!task?.priceSegmentPlanKey)return {};
+    ensureSegmentStates(task);
+    const ranges=clone(task.priceSegments||[]);
+    if(ranges[task.priceSegmentIndex]&&ranges[task.priceSegmentIndex].state!=='ended')ranges[task.priceSegmentIndex].checkpointPage=task.pageUrl;
+    return {priceSegmentPlanKey:task.priceSegmentPlanKey,priceSegmentsCompleted:task.priceSegmentsCompleted||0,priceSegmentRanges:ranges,priceSegmentIndex:task.priceSegmentIndex};
+  }
   function activeOptions(batch,task=currentStore(batch)){
-    return activeSegment(task)?core.segmentOptions(batch.options,task.priceSegmentIndex):batch.options;
+    const s=activeSegment(task);
+    return s?{...batch.options,...(s.currency==='RUB'?{pageMinRub:s.min,pageMaxRub:s.max}:{pageMinCny:s.min,pageMaxCny:s.max})}:batch.options;
   }
   function segmentBase(task,segment=activeSegment(task)){
     if(!segment)return task.url;
@@ -141,7 +154,8 @@
   }
   function segmentSummary(task){
     if(!task?.priceSegments?.length)return null;
-    return {index:task.priceSegmentIndex,completed:task.priceSegmentsCompleted||0,total:task.priceSegments.length,ranges:task.priceSegments.map((segment,i)=>({...segment,status:i<(task.priceSegmentsCompleted||0)?'ended':i===task.priceSegmentIndex?'current':'pending',pendingCount:Object.entries(task.pendingByPage||{}).reduce((sum,[page,entry])=>sum+(inSegmentPage(page,task,segment)?(entry.skus||[]).length:0),0)}))};
+    ensureSegmentStates(task);
+    return {index:task.priceSegmentIndex,completed:task.priceSegmentsCompleted||0,total:task.priceSegments.length,deferred:task.priceSegments.filter(s=>s.state==='deferred').length,ranges:task.priceSegments.map((segment,i)=>({...segment,status:segment.state==='pending'&&i===task.priceSegmentIndex?'current':segment.state,pendingCount:Object.entries(task.pendingByPage||{}).reduce((sum,[page,entry])=>sum+(inSegmentPage(page,task,segment)?(entry.skus||[]).length:0),0)}))};
   }
   // Read-only webRequest observer for Ozon catalog XHR/fetch traffic; never stores bodies, headers, cookies, or query strings.
   const tabTraffic = new Map();
@@ -279,7 +293,7 @@
     }
     return batch;
   }
-  async function read() { return reconcileExperiment((await chrome.storage.local.get(KEY))[KEY] || null); }
+  async function read() { const batch=reconcileExperiment((await chrome.storage.local.get(KEY))[KEY] || null);for(const task of batch?.stores||[])ensureSegmentStates(task);return batch; }
   async function protectTab(tabId){
     if(!Number.isInteger(tabId)||!chrome.storage.session?.get)return;
     try{const stored=await chrome.storage.session.get(PROTECTION_KEY),record=stored[PROTECTION_KEY]||{};const tab=await chrome.tabs.get(tabId);if(!Object.hasOwn(record,tabId)){record[tabId]=tab.autoDiscardable!==false;await chrome.storage.session.set({[PROTECTION_KEY]:record})}if(tab.autoDiscardable!==false)await chrome.tabs.update(tabId,{autoDiscardable:false})}catch{}
@@ -489,7 +503,27 @@
   async function applyMergedTasksState(merged) {
     return queue(async () => {
       if (!merged || typeof merged !== 'object') return;
-      if (Array.isArray(merged.tasks)) await writeTasks(merged.tasks);
+      if (Array.isArray(merged.tasks)) {
+        const local=new Map((await readTasks()).map(t=>[t.id,t]));
+        for(const remote of merged.tasks){
+          const prior=local.get(remote.id);
+          if(!prior||Date.parse(remote.resetAt||'')>Date.parse(prior.resetAt||'1970-01-01'))continue;
+          const sameConfig=remote.configUpdatedAt===prior.configUpdatedAt;
+          if(sameConfig&&prior.options?.priceSegmentWidth&&!remote.options?.priceSegmentWidth)remote.options={...remote.options,priceSegmentWidth:prior.options.priceSegmentWidth};
+          try{if(core.segmentPlanKey(remote.options||{})!==core.segmentPlanKey(prior.options||{}))continue;}catch{continue;}
+          for(const [key,cp] of Object.entries(prior.checkpoints||{})){
+            if(!cp.priceSegmentRanges?.length)continue;
+            const rcp=remote.checkpoints?.[key];
+            if(!rcp||(rcp.priceSegmentPlanKey!==cp.priceSegmentPlanKey&&!(sameConfig&&!rcp.priceSegmentPlanKey)))continue;
+            if(!rcp.priceSegmentRanges?.length||Date.parse(cp.updatedAt)>Date.parse(rcp.updatedAt||'')){
+              const observedSkus=capUniqueList([...(rcp.observedSkus||[]),...(cp.observedSkus||[])],CHECKPOINT_SKU_LIMIT),pending={...rcp.pendingByPage};
+              for(const [page,entry] of Object.entries(cp.pendingByPage||{}))pending[page]={skus:capUniqueList([...(pending[page]?.skus||[]),...(entry.skus||[])],500),revisitAttempts:Math.max(Number(pending[page]?.revisitAttempts)||0,Number(entry.revisitAttempts)||0)};
+              remote.checkpoints[key]={...rcp,...cp,observedSkus,observedCount:Math.max(observedSkus.length,Number(rcp.observedCount)||0,Number(cp.observedCount)||0),qualifiedCount:Math.max(Number(rcp.qualifiedCount)||0,Number(cp.qualifiedCount)||0),visitedPages:capUniqueList([...(rcp.visitedPages||[]),...(cp.visitedPages||[])],200),pendingByPage:normalizePendingByPage(pending,observedSkus)};
+            }
+          }
+        }
+        await writeTasks(merged.tasks);
+      }
       if (merged.deletedTasks && typeof merged.deletedTasks === 'object') await writeDeletedTasks(merged.deletedTasks);
     });
   }
@@ -568,10 +602,10 @@
         visitedPages,
         observedSkus,
         pendingByPage,
-        exhausted: prevCp.exhausted === true || task.exhausted === true,
+        exhausted: task.priceSegmentPlanKey?task.exhausted===true&&task.priceSegments.every(s=>s.state==='ended'):prevCp.exhausted === true || task.exhausted === true,
         observedCount: observedSkus.length,
         qualifiedCount: nextStoreQual,
-        ...(task.priceSegmentPlanKey?{priceSegmentPlanKey:task.priceSegmentPlanKey,priceSegmentsCompleted:task.priceSegmentsCompleted||0}:{}),
+        ...segmentCheckpoint(task),
         updatedAt: now()
       };
     }
@@ -594,7 +628,7 @@
       if (!task?.url) continue;
       if (task.removedFromQueue === true || task.exhausted === true) continue;
       if (task.status === 'skipped' && task.skipReason === '手动跳过') continue;
-      if (mode === 'remaining_only' && task.status === 'completed') continue;
+      if (mode === 'remaining_only' && task.status === 'completed'&&!task.priceSegments?.some(s=>s.state!=='ended')) continue;
       selected.push({
         url: task.url,
         label: task.label || '',
@@ -603,7 +637,7 @@
           visitedPages: task.visitedPages || [],
           observedSkus: task.observedSkus || [],
           pendingByPage: task.pendingByPage || {},
-          ...(task.priceSegmentPlanKey?{priceSegmentPlanKey:task.priceSegmentPlanKey,priceSegmentsCompleted:task.priceSegmentsCompleted||0}:{})
+          ...segmentCheckpoint(task)
         }
       });
     }
@@ -812,6 +846,74 @@
     }
     return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
   }
+  function nextPriceSegment(task, includeDeferred=false){
+    ensureSegmentStates(task);
+    const ranges=task.priceSegments||[];
+    const pending=ranges.findIndex(s=>s.state==='pending');
+    return pending>=0?pending:includeDeferred?ranges.findIndex(s=>s.state==='deferred'):-1;
+  }
+  function setSegmentDestination(task,index){
+    task.priceSegmentIndex=index;
+    const segment=activeSegment(task),base=segmentBase(task,segment);
+    segment.state='pending';
+    task.pageUrl=segment.checkpointPage&&(core.exactPageUrl(segment.checkpointPage)===base||core.paginationUrl(segment.checkpointPage,base))?core.exactPageUrl(segment.checkpointPage):base;
+    task.pagePriceStatus='pending';task.status='scanning';
+    for(const key of ['reachedCatalogEnd','revisitingPendingPage','syntheticPage','lastPageDiscoveredSkus','lastRecycleErpReadyCount','waitSince','waitReason','note','unresolvedErpSkus','unresolvedErpCount'])delete task[key];
+    task.memoryRecycleCount=0;task.crashRecoveryCount=0;task.zeroGainRecycleCount=0;
+  }
+  async function moveToPriceSegment(batch,task,index,message){
+    await retireOldTab(batch,{activateNew:false});
+    const oldTab=batch.tabId==null?null:await chrome.tabs.get(batch.tabId).catch(()=>null);
+    const mayReuse=oldTab&&pageMatches(oldTab.pendingUrl||oldTab.url,task);
+    await stopScanner(batch);
+    setSegmentDestination(task,index);
+    delete batch.currentPageMetrics;
+    batch.status='running';batch.attemptId=uuid();batch.watchdogSince=now();batch.recoveryAttempts=0;batch.noResponseCount=0;
+    phase(batch,'waiting',message||`等待价格段 ${index+1}/${task.priceSegments.length} 加载`);
+    await save(batch);
+    try{
+      if(oldTab&&!mayReuse)throw Error('原采集标签页地址变化');
+      const fresh=await replaceTaskTab(batch,task.pageUrl,oldTab,{deferCloseOld:true});
+      await enableFocusExperiment(batch);await save(batch);
+      const live=await chrome.tabs.get(fresh.id).catch(()=>null);
+      if(live?.status==='complete'&&pageMatches(live.url,task)&&!live.pendingUrl&&!live.frozen&&!live.discarded){
+        try{await startScanner(batch,task)}catch{await waitStatus(batch,'新价格段等待读取器响应。')}
+      }
+    }catch{
+      const remainingTab=batch.tabId==null?null:await chrome.tabs.get(batch.tabId).catch(()=>null);
+      if(remainingTab&&!pageMatches(remainingTab.url,task)){
+        await releaseFocusExperiment(remainingTab.id);await releaseTab(remainingTab.id);batch.tabId=null;
+      }
+      batch.status='paused';task.status='partial';task.note=batch.message='下一价格段未能打开，已保存断点，请检查页面后继续';
+      await save(batch);await notifyHud(batch);
+    }
+    return {ok:true,batch:clone(batch),hud:hudSummary(batch)};
+  }
+  async function finishOrAdvancePriceSegments(batch,task){
+    ensureSegmentStates(task);
+    const next=nextPriceSegment(task);
+    if(next>=0)return moveToPriceSegment(batch,task,next);
+    if(task.priceSegments.some(s=>s.state==='deferred')){
+      task.status='partial'; task.exhausted=false;
+      task.note='仍有手动跳过的价格段待续扫';
+      diagnosticEvent(batch,'price_segments_deferred',task.note);
+      await advance(batch);
+      if(batch.status==='paused'){batch.message='仍有跳过的价格段待续扫；可在管理页选择价格段继续';await save(batch);await notifyHud(batch);}
+      return {ok:true,batch:clone(batch),hud:hudSummary(batch)};
+    }
+    return null;
+  }
+  async function splitMemoryLimitedSegment(batch,task){
+    const active=activeSegment(task),net=networkSnapshot(batch.tabId);
+    if(!active||active.state!=='pending'||task.pagePriceStatus!=='confirmed'||net.rateLimited||net.inFlight>0||net.lastStatus===403||net.lastStatus===429)return null;
+    const ranges=core.splitPriceSegment(active);
+    if(!ranges.length||task.priceSegments.length>=core.PRICE_SEGMENT_LIMIT||(batch.stores||[]).reduce((n,t)=>n+(t.priceSegments?.length||0),0)>=core.PRICE_SEGMENT_BATCH_LIMIT)return null;
+    const index=task.priceSegmentIndex;
+    task.priceSegments.splice(index,1,...ranges);
+    ensureSegmentStates(task);
+    diagnosticEvent(batch,'price_segment_split',`${active.min}–${active.max} ${active.currency} -> ${ranges[0].min}–${ranges[0].max}, ${ranges[1].min}–${ranges[1].max}；原段已采和待查保留`);
+    return moveToPriceSegment(batch,task,index,`当前价格段内存压力过高，已细分为 ${ranges[0].min}–${ranges[0].max} / ${ranges[1].min}–${ranges[1].max}`);
+  }
   async function completeCatalogEnd(batch, task, syntheticBoundary=false) {
     if (Number.isInteger(batch.retiringTabId)) await retireOldTab(batch, { activateNew: true });
     const segment=activeSegment(task);
@@ -832,36 +934,10 @@
     delete task.syntheticPage;
     delete task.lastPageDiscoveredSkus;
     if(segment){
-      const nextIndex=task.priceSegmentIndex+1;
-      task.priceSegmentsCompleted=nextIndex;
-      diagnosticEvent(batch,'price_segment_end',`价格段 ${nextIndex}/${task.priceSegments.length} 已结束`);
-      if(nextIndex<task.priceSegments.length){
-        const oldTab=batch.tabId==null?null:await chrome.tabs.get(batch.tabId).catch(()=>null);
-        await stopScanner(batch);
-        task.priceSegmentIndex=nextIndex;
-        task.pageUrl=segmentBase(task);
-        task.pagePriceStatus='pending';
-        for(const key of ['reachedCatalogEnd','revisitingPendingPage','lastRecycleErpReadyCount','waitSince','waitReason','note','unresolvedErpSkus','unresolvedErpCount'])delete task[key];
-        task.memoryRecycleCount=0;task.crashRecoveryCount=0;task.zeroGainRecycleCount=0;delete batch.currentPageMetrics;
-        batch.attemptId=uuid();batch.watchdogSince=now();batch.recoveryAttempts=0;batch.noResponseCount=0;
-        phase(batch,'waiting',`等待价格段 ${nextIndex+1}/${task.priceSegments.length} 加载`);
-        try{
-          const fresh=await replaceTaskTab(batch,task.pageUrl,oldTab,{deferCloseOld:true});
-          await enableFocusExperiment(batch);await save(batch);
-          const live=await chrome.tabs.get(fresh.id).catch(()=>null);
-          if(live?.status==='complete'&&pageMatches(live.url,task)&&!live.pendingUrl&&!live.frozen&&!live.discarded){
-            try{await startScanner(batch,task)}catch{await waitStatus(batch,'新价格段等待读取器响应。')}
-          }
-        }catch{
-          const remainingTab=batch.tabId==null?null:await chrome.tabs.get(batch.tabId).catch(()=>null);
-          if(remainingTab&&!pageMatches(remainingTab.url,task)){
-            await releaseFocusExperiment(remainingTab.id);await releaseTab(remainingTab.id);batch.tabId=null;
-          }
-          batch.status='paused';task.status='partial';task.note=batch.message='下一价格段未能打开，已保存断点，请继续后检查';
-          await save(batch);await notifyHud(batch);
-        }
-        return {ok:true,batch:clone(batch),hud:hudSummary(batch)};
-      }
+      segment.state='ended';delete segment.checkpointPage;
+      ensureSegmentStates(task);
+      diagnosticEvent(batch,'price_segment_end',`价格段 ${task.priceSegmentIndex+1}/${task.priceSegments.length} 已结束`);
+      const next=await finishOrAdvancePriceSegments(batch,task);if(next)return next;
     }
     diagnosticEvent(batch, 'category_complete', unresolved.length ? `有 ${unresolved.length} 件 ERP 未就绪` : '');
     task.status = "completed"; task.exhausted = true; delete task.waitSince; delete task.waitReason;
@@ -898,7 +974,7 @@
     const targetPage=pageUrl(task);
     const pagePending=task.pendingByPage?(task.pendingByPage[targetPage]?.skus||[]):(task.pendingSkus||[]);
     const settledPositiveSkus=Object.entries(task.diagnosticDecisions||{}).filter(([,outcome])=>finalOutcomes.has(outcome)||['eligible','price_outside','transport_blocked'].includes(outcome)).map(([sku])=>sku);
-    const ack=await bounded(chrome.tabs.sendMessage(batch.tabId,{type:'categoryScanStart',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:targetPage,options:opts,observedSkus:task.observedSkus||[],settledPositiveSkus,knownLabelSkus:task.labelHitSkus||[],pendingSkus:pagePending,previousPageSkus:Array.isArray(task.lastPageDiscoveredSkus)?task.lastPageDiscoveredSkus:[],syntheticPage:task.syntheticPage===true,revisitPendingOnly:task.revisitingPendingPage===targetPage,recheckFromTop:!!task.pendingCount&&!task.pendingSkus?.length,pageNativeHidden,hud:hudSummary(batch)}));
+    const ack=await bounded(chrome.tabs.sendMessage(batch.tabId,{type:'categoryScanStart',batchId:batch.id,attemptId:batch.attemptId,categoryUrl:targetPage,options:opts,observedSkus:task.observedSkus||[],skuOutcomes:task.diagnosticDecisions||{},settledPositiveSkus,knownLabelSkus:task.labelHitSkus||[],pendingSkus:pagePending,previousPageSkus:Array.isArray(task.lastPageDiscoveredSkus)?task.lastPageDiscoveredSkus:[],syntheticPage:task.syntheticPage===true,revisitPendingOnly:task.revisitingPendingPage===targetPage,recheckFromTop:!!task.pendingCount&&!task.pendingSkus?.length,pageNativeHidden,hud:hudSummary(batch)}));
     if(!ack?.ok)throw Error('扫描器未确认启动');
   }
   async function openCurrent(batch, create = false) {
@@ -950,7 +1026,7 @@
     if (!entries.length || entries.length > 20) throw Error("请提供 1–20 个有效的 Ozon 类目链接");
     const options = core.validateOptions(config.options || {});
     const segments=core.priceSegments(options),planKey=core.segmentPlanKey(options);
-    if(segments.length*entries.length>1000)throw Error('整个批次最多 1000 个价格段，请增大分段宽度或减少类目');
+    if(segments.length*entries.length>core.PRICE_SEGMENT_BATCH_LIMIT)throw Error(`整个批次最多 ${core.PRICE_SEGMENT_BATCH_LIMIT} 个价格段，请增大分段宽度或减少类目`);
     if (existingBatch) {
       const archived = await snapshotHistory();
       if (archived.length >= HISTORY_LIMIT && !config.confirmArchiveOverflow) {
@@ -969,19 +1045,29 @@
       const label = typeof entry.label === 'string' ? entry.label.trim().slice(0, 120) : '';
        const rawCp=entry.checkpoint||{};
        const cp=(rawCp.priceSegmentPlanKey||'')!==planKey?{}:rawCp;
-       const completed=segments.length?Math.min(segments.length-1,Math.max(0,Number.isInteger(cp.priceSegmentsCompleted)?cp.priceSegmentsCompleted:0)):0;
-       const segmentOpts=segments.length?core.segmentOptions(options,completed):options;
-       const targetPageUrl = reconcileCheckpointPageUrl(cp.pageUrl, url, segmentOpts);
+      const schedule=core.normalizeSegmentSchedule(options,cp.priceSegmentRanges,cp.priceSegmentsCompleted||0);
+      let selected=Number.isInteger(cp.priceSegmentIndex)&&schedule[cp.priceSegmentIndex]?.state==='pending'?cp.priceSegmentIndex:schedule.findIndex(s=>s.state==='pending');
+      if(selected<0)selected=schedule.findIndex(s=>s.state==='deferred');
+      if(selected<0&&schedule.length){selected=0;schedule[0].state='pending';}
+      const s=schedule[selected];
+      if(s&&s.state==='deferred')s.state='pending';
+      const completed=schedule.filter(x=>x.state==='ended').length;
+      const segmentOpts=s?{...options,...(s.currency==='RUB'?{pageMinRub:s.min,pageMaxRub:s.max}:{pageMinCny:s.min,pageMaxCny:s.max})}:options;
+      const targetPageUrl = reconcileCheckpointPageUrl(s?.checkpointPage||cp.pageUrl, url, segmentOpts);
       const visitedPages = capUniqueList(cp.visitedPages, 200);
       const observedSkus = capUniqueList(cp.observedSkus, CHECKPOINT_SKU_LIMIT);
-       const pendingByPage = normalizePendingByPage(cp.pendingByPage, observedSkus, segments.length?segments.map((_,index)=>core.pricePageUrl(url,core.segmentOptions(options,index))):core.pricePageUrl(url,options));
+      const pendingByPage = normalizePendingByPage(cp.pendingByPage, observedSkus, segments.length?'':core.pricePageUrl(url,options));
+      if(segments.length){const global=pagePriceRangeOf(options);for(const pUrl of Object.keys(pendingByPage)){
+        const canon=core.exactPageUrl(pUrl),parts=canon?new URL(canon).searchParams.get('currency_price')?.split(';').map(Number):null;
+        if(!canon||!core.samePage(canon,url)||!parts||parts.length!==2||parts[0]<global.min||parts[1]>global.max||parts[0]>parts[1])delete pendingByPage[pUrl];
+      }}
       const pendingSkus = [...new Set(Object.values(pendingByPage).flatMap(entry => entry.skus || []))].slice(-5000);
        const hasCheckpoint = observedSkus.length > 0 || visitedPages.length > 0 || pendingSkus.length > 0 || completed>0 || targetPageUrl !== core.pricePageUrl(url, segmentOpts);
       return {
         sellerKey: core.keyFromUrl(url),
         url,
         pageUrl: targetPageUrl,
-         ...(segments.length?{priceSegments:clone(segments),priceSegmentPlanKey:planKey,priceSegmentIndex:completed,priceSegmentsCompleted:completed}:{}),
+         ...(schedule.length?{priceSegments:schedule,priceSegmentPlanKey:planKey,priceSegmentIndex:selected,priceSegmentsCompleted:completed}:{}),
         ...(hasPagePrice(options) ? { pagePriceStatus: 'pending' } : {}),
         sourceKind: kind,
         ...(label ? { label, name: (kind === 'china' ? '中国专区 · ' : '普通类目 · ') + label } : {}),
@@ -996,6 +1082,7 @@
         ...(hasCheckpoint ? { resumedFromCheckpoint: true, note: `已续接上轮进度（已检查 ${observedSkus.length} 个商品）` } : {})
       };
     });
+    if(stores.reduce((n,t)=>n+(t.priceSegments?.length||0),0)>core.PRICE_SEGMENT_BATCH_LIMIT)throw Error(`分段断点合计超过 ${core.PRICE_SEGMENT_BATCH_LIMIT} 段`);
     const batch = {
       id,
       sourceMode: "category",
@@ -1255,6 +1342,37 @@
           await switchTask(batch, next, true);
           return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
         }
+        case 'categorySkipSegment': {
+          if(!batch||!['running','paused'].includes(batch.status)||(m.batchId&&m.batchId!==batch.id))throw Error('当前没有可以跳过价格段的批次');
+          if(sender?.tab?.id!=null&&sender.url!==chrome.runtime.getURL?.('category.html')&&sender.tab.id!==batch.tabId)throw Error('采集标签页已变化，请在当前价格段操作');
+          const task=currentStore(batch),segment=activeSegment(task);
+          if(m.sellerKey&&m.sellerKey!==task?.sellerKey)throw Error('当前扫描类目已变化，请刷新后操作');
+          const net=networkSnapshot(batch.tabId);
+          if(batch.diagnosticEvents?.at(-1)?.type==='manual_verification'||net.rateLimited||net.lastStatus===403||net.lastStatus===429)throw Error('当前页面需先人工确认站点状态或等待限流结束，暂不能切换价格段');
+          if(!segment||segment.state!=='pending')throw Error('当前价格段不能跳过');
+          await stopScanner(batch);
+          segment.state='deferred';segment.checkpointPage=task.pageUrl;
+          diagnosticEvent(batch,'price_segment_deferred',`${segment.min}–${segment.max} ${segment.currency}`);
+          return await finishOrAdvancePriceSegments(batch,task);
+        }
+        case 'categoryResumeSegment': {
+          if(!batch||!['paused','stopped'].includes(batch.status)||(m.batchId&&m.batchId!==batch.id))throw Error('请先暂停当前批次再选择待续扫价格段');
+          if(qualifiedTotal(batch)>=batch.options.targetCount)throw Error('本批已达到目标，请使用下一轮续扫');
+          if(batch.diagnosticEvents?.at(-1)?.type==='manual_verification')throw Error('请先人工完成当前站点验证并确认页面，再选择价格段');
+          const index=m.taskIndex,segmentIndex=m.segmentIndex,task=Number.isInteger(index)?batch.stores[index]:null;
+          const segment=task&&Number.isInteger(segmentIndex)?task.priceSegments?.[segmentIndex]:null;
+          if(!task||task.removedFromQueue||task.status==='skipped'||!segment||segment.state!=='deferred')throw Error('该价格段不是可续扫的待续扫段');
+          if(Number.isInteger(batch.options?.perCategoryLimit)&&task.qualifiedCount>=batch.options.perCategoryLimit)throw Error('该类目已达到本批采集上限');
+          const previous=currentStore(batch);
+          if(previous&&activeSegment(previous)?.state==='pending')activeSegment(previous).checkpointPage=previous.pageUrl;
+          diagnosticEvent(batch,'price_segment_resume',`${segment.min}–${segment.max} ${segment.currency}`);
+          delete batch.resumeIndex;
+          if(index===batch.currentIndex)return moveToPriceSegment(batch,task,segmentIndex,'正在续扫所选价格段');
+          if(previous?.status==='scanning')previous.status='partial';
+          setSegmentDestination(task,segmentIndex);batch.status='running';
+          await switchTask(batch,index,true);
+          return {ok:true,batch:clone(batch),hud:hudSummary(batch)};
+        }
         case "categoryOpenManager": {
           const managerUrl = scope.chrome?.runtime?.getURL?.("category.html");
           if (!managerUrl) return { ok: true };
@@ -1281,6 +1399,14 @@
           }
           if (resumeIndex!==batch.currentIndex) batch.resumeIndex=resumeIndex;
           else if (!runnableTask(batch.stores[batch.resumeIndex])) delete batch.resumeIndex;
+          const resumeTask=batch.stores[resumeIndex];
+          if(activeSegment(resumeTask)&&activeSegment(resumeTask).state!=='pending'){
+            const nextSegment=nextPriceSegment(resumeTask,true);
+            if(nextSegment>=0){
+              if(resumeIndex===batch.currentIndex){delete batch.resumeIndex;return moveToPriceSegment(batch,resumeTask,nextSegment,'正在续扫未完成价格段');}
+              setSegmentDestination(resumeTask,nextSegment);
+            }
+          }
           if (Number.isInteger(batch.resumeIndex)) {
             batch.status = 'running';
             const previousTab = batch.tabId == null ? null : await chrome.tabs.get(batch.tabId).catch(()=>null);
@@ -1314,6 +1440,13 @@
             if (!runnableTask(task)) throw Error('该类目当前不能继续');
             if (typeof m.backgroundExperiment==='boolean') batch.backgroundExperiment=m.backgroundExperiment;
             delete batch.resumeIndex;
+            if(activeSegment(task)&&activeSegment(task).state!=='pending'){
+              const segmentIndex=nextPriceSegment(task,true);
+              if(segmentIndex>=0){
+                if(index===batch.currentIndex)return moveToPriceSegment(batch,task,segmentIndex,'正在续扫未完成价格段');
+                setSegmentDestination(task,segmentIndex);
+              }
+            }
             if (task.status==='scanning' || task.status==='paused') task.status = task.pendingCount || task.observedCount ? 'partial' : 'pending';
             batch.status='running'; batch.message='继续所选类目';
             await switchTask(batch,index,true);
@@ -1470,7 +1603,9 @@
             await save(batch);
           }
           const stop = stopBatch || hitPerCategoryLimit;
-          return { ok: true, stop, network: net, pageNativeHidden: batch.backgroundExperiment?await nativePageHidden(batch.tabId):false, hud: hudSummary(batch), ...(m.compactAck?{}:{batch:clone(batch)}) };
+          const ackSkus=new Set([...Object.keys(m.skuDecisions||{}),...(Array.isArray(m.products)?m.products.map(p=>String(p?.sku||'')):[]),...(Array.isArray(m.pendingSkus)?m.pendingSkus:[]),...(Array.isArray(m.observedSkus)?m.observedSkus:[])]);
+          const skuOutcomes=Object.fromEntries([...ackSkus].filter(s=>/^\d{1,24}$/.test(String(s))&&diagnosticOutcomes.has(decisions[s])).map(s=>[s,decisions[s]]));
+          return { ok: true, stop, skuOutcomes, network: net, pageNativeHidden: batch.backgroundExperiment?await nativePageHidden(batch.tabId):false, hud: hudSummary(batch), ...(m.compactAck?{}:{batch:clone(batch)}) };
         }
         case "categoryWait": {
           const task = assertActive(batch,m,sender);
@@ -1547,6 +1682,7 @@
             const prevRecycleErpReady = Number(task.lastRecycleErpReadyCount);
             const erpGain = currentErpReady - prevRecycleErpReady;
             if (Number.isFinite(prevRecycleErpReady) && prevRecycleErpReady > 0 && erpGain < MEMORY_RECYCLE_MIN_GAIN) {
+              const split=await splitMemoryLimitedSegment(batch,task);if(split)return split;
               task.zeroGainRecycleCount = (Number(task.zeroGainRecycleCount) || 0) + 1;
               await stopScanner(batch);
               delete task.waitSince; delete task.waitReason; delete task.syntheticPage;
@@ -1561,6 +1697,7 @@
               return { ok: true, batch: clone(batch), hud: hudSummary(batch) };
             }
             if ((Number(task.memoryRecycleCount) || 0) >= MEMORY_RECYCLE_LIMIT) {
+              const split=await splitMemoryLimitedSegment(batch,task);if(split)return split;
               await stopScanner(batch);
               delete task.waitSince; delete task.waitReason;
               task.status = 'partial'; batch.status = 'paused';
@@ -1635,7 +1772,7 @@
           const browser=source===batch&&source.status==='running'?await browserSnapshot(source):source.diagnosticBrowser||null;
           const totals={};for(const task of tasks)for(const [key,count] of Object.entries(task.counts))totals[key]=(totals[key]||0)+count;
           const batchFunnel=summarizeBatchFunnel(source);
-          return {ok:true,diagnostic:{schemaVersion:1,version:'1.86',extensionVersion:chrome.runtime?.getManifest?.().version||'0.7.4',generatedAt:now(),batchId:source.id,funnel:batchFunnel,timing:source.timing||{pageLoadingMs:0,labelWaitMs:0,activeReadMs:0},network:source===batch?networkSnapshot(source.tabId):(source.networkStats||null),currentPageMetrics:source.currentPageMetrics?{at:source.currentPageMetrics.at||null,taskKey:String(source.currentPageMetrics.taskKey||''),pageUrl:String(source.currentPageMetrics.pageUrl||''),trigger:'scanning',newSkus:Number.isSafeInteger(source.currentPageMetrics.newSkus)?source.currentPageMetrics.newSkus:null,repeatSkus:Number.isSafeInteger(source.currentPageMetrics.repeatSkus)?source.currentPageMetrics.repeatSkus:null,discoveredSkus:Number.isSafeInteger(source.currentPageMetrics.discoveredSkus)?source.currentPageMetrics.discoveredSkus:null,newChecked:Number.isSafeInteger(source.currentPageMetrics.newChecked)?source.currentPageMetrics.newChecked:null,pendingSkus:Number.isSafeInteger(source.currentPageMetrics.pendingSkus)?source.currentPageMetrics.pendingSkus:null,scrolls:Number.isSafeInteger(source.currentPageMetrics.scrolls)?source.currentPageMetrics.scrolls:null,heapUsedMb:Number.isFinite(source.currentPageMetrics.heapUsedMb)?source.currentPageMetrics.heapUsedMb:null,heapLimitMb:Number.isFinite(source.currentPageMetrics.heapLimitMb)?source.currentPageMetrics.heapLimitMb:null,elapsedMs:Number.isSafeInteger(source.currentPageMetrics.elapsedMs)?source.currentPageMetrics.elapsedMs:null}:null,pageMetrics:(Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100).map(x=>({at:x.at||null,taskKey:String(x.taskKey||''),pageUrl:String(x.pageUrl||''),trigger:['native_next','stable_bottom_next','memory_pressure','repeat_boundary','catalog_end','unconfirmed_boundary','scanning'].includes(x.trigger)?x.trigger:'unknown',newSkus:Number.isSafeInteger(x.newSkus)?x.newSkus:null,repeatSkus:Number.isSafeInteger(x.repeatSkus)?x.repeatSkus:null,discoveredSkus:Number.isSafeInteger(x.discoveredSkus)?x.discoveredSkus:null,newChecked:Number.isSafeInteger(x.newChecked)?x.newChecked:null,pendingSkus:Number.isSafeInteger(x.pendingSkus)?x.pendingSkus:null,scrolls:Number.isSafeInteger(x.scrolls)?x.scrolls:null,heapUsedMb:Number.isFinite(x.heapUsedMb)?x.heapUsedMb:null,heapLimitMb:Number.isFinite(x.heapLimitMb)?x.heapLimitMb:null,elapsedMs:Number.isSafeInteger(x.elapsedMs)?x.elapsedMs:null})):[]),pageMetricSummary:(()=>{const p=Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100):[];return {pages:p.length,newSkus:p.reduce((n,x)=>n+(Number(x.newSkus)||0),0),repeatSkus:p.reduce((n,x)=>n+(Number(x.repeatSkus)||0),0),recycles:p.filter(x=>x.trigger==='memory_pressure').length}})(),status:source.status,currentIndex:source.currentIndex,noNewSkuMinutes:computeNoNewSkuMinutes(source,currentStore(source)),unresolvedErpCount:batchUnresolvedErpCount(source),options:{targetCount:source.options?.targetCount,priceSegmentWidth:source.options?.priceSegmentWidth||null,minPrice:source.options?.minPrice,maxPrice:source.options?.maxPrice,...(source.options?.minPriceRub!=null||source.options?.maxPriceRub!=null?{minPriceRub:source.options?.minPriceRub??null,maxPriceRub:source.options?.maxPriceRub??null}:{}),...(pagePriceRangeOf(source.options)||{})},experimentEnabled:source.backgroundExperiment===true,activityStatus:source.activityStatus||null,pageMode:source.pageMode||null,recentWaitReason:source.recentWaitReason||null,counters:{storeCount:tasks.length,observedCount:tasks.reduce((n,t)=>n+t.observedCount,0),discoveredCount:tasks.reduce((n,t)=>n+(t.discoveredCount||0),0),erpReadyCount:tasks.reduce((n,t)=>n+(t.erpReadyCount||0),0),labelHitCount:tasks.reduce((n,t)=>n+(t.labelHitCount||0),0),acceptedCount:(source.qualifiedSkuIds||[]).length,unresolvedErpCount:batchUnresolvedErpCount(source),unknownLegacyCount:totals.unknown||0,decisions:totals},lastProgressAt:source.lastProgressAt||null,lastNewSkuAt:source.lastNewSkuAt||null,lastDiscoveryAt:source.lastDiscoveryAt||null,lastErpReadyAt:source.lastErpReadyAt||null,lastLabelHitAt:source.lastLabelHitAt||null,lastAcceptedAt:source.lastAcceptedAt||null,tasks,browser,events:(source.diagnosticEvents||[]).slice(-120)}};
+          return {ok:true,diagnostic:{schemaVersion:1,version:'1.87',extensionVersion:chrome.runtime?.getManifest?.().version||'0.7.5',generatedAt:now(),batchId:source.id,funnel:batchFunnel,timing:source.timing||{pageLoadingMs:0,labelWaitMs:0,activeReadMs:0},network:source===batch?networkSnapshot(source.tabId):(source.networkStats||null),currentPageMetrics:source.currentPageMetrics?{at:source.currentPageMetrics.at||null,taskKey:String(source.currentPageMetrics.taskKey||''),pageUrl:String(source.currentPageMetrics.pageUrl||''),trigger:'scanning',newSkus:Number.isSafeInteger(source.currentPageMetrics.newSkus)?source.currentPageMetrics.newSkus:null,repeatSkus:Number.isSafeInteger(source.currentPageMetrics.repeatSkus)?source.currentPageMetrics.repeatSkus:null,discoveredSkus:Number.isSafeInteger(source.currentPageMetrics.discoveredSkus)?source.currentPageMetrics.discoveredSkus:null,newChecked:Number.isSafeInteger(source.currentPageMetrics.newChecked)?source.currentPageMetrics.newChecked:null,pendingSkus:Number.isSafeInteger(source.currentPageMetrics.pendingSkus)?source.currentPageMetrics.pendingSkus:null,scrolls:Number.isSafeInteger(source.currentPageMetrics.scrolls)?source.currentPageMetrics.scrolls:null,heapUsedMb:Number.isFinite(source.currentPageMetrics.heapUsedMb)?source.currentPageMetrics.heapUsedMb:null,heapLimitMb:Number.isFinite(source.currentPageMetrics.heapLimitMb)?source.currentPageMetrics.heapLimitMb:null,elapsedMs:Number.isSafeInteger(source.currentPageMetrics.elapsedMs)?source.currentPageMetrics.elapsedMs:null}:null,pageMetrics:(Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100).map(x=>({at:x.at||null,taskKey:String(x.taskKey||''),pageUrl:String(x.pageUrl||''),trigger:['native_next','stable_bottom_next','memory_pressure','repeat_boundary','catalog_end','unconfirmed_boundary','scanning'].includes(x.trigger)?x.trigger:'unknown',newSkus:Number.isSafeInteger(x.newSkus)?x.newSkus:null,repeatSkus:Number.isSafeInteger(x.repeatSkus)?x.repeatSkus:null,discoveredSkus:Number.isSafeInteger(x.discoveredSkus)?x.discoveredSkus:null,newChecked:Number.isSafeInteger(x.newChecked)?x.newChecked:null,pendingSkus:Number.isSafeInteger(x.pendingSkus)?x.pendingSkus:null,scrolls:Number.isSafeInteger(x.scrolls)?x.scrolls:null,heapUsedMb:Number.isFinite(x.heapUsedMb)?x.heapUsedMb:null,heapLimitMb:Number.isFinite(x.heapLimitMb)?x.heapLimitMb:null,elapsedMs:Number.isSafeInteger(x.elapsedMs)?x.elapsedMs:null})):[]),pageMetricSummary:(()=>{const p=Array.isArray(source.pageMetrics)?source.pageMetrics.slice(-100):[];return {pages:p.length,newSkus:p.reduce((n,x)=>n+(Number(x.newSkus)||0),0),repeatSkus:p.reduce((n,x)=>n+(Number(x.repeatSkus)||0),0),recycles:p.filter(x=>x.trigger==='memory_pressure').length}})(),status:source.status,currentIndex:source.currentIndex,noNewSkuMinutes:computeNoNewSkuMinutes(source,currentStore(source)),unresolvedErpCount:batchUnresolvedErpCount(source),options:{targetCount:source.options?.targetCount,priceSegmentWidth:source.options?.priceSegmentWidth||null,minPrice:source.options?.minPrice,maxPrice:source.options?.maxPrice,...(source.options?.minPriceRub!=null||source.options?.maxPriceRub!=null?{minPriceRub:source.options?.minPriceRub??null,maxPriceRub:source.options?.maxPriceRub??null}:{}),...(pagePriceRangeOf(source.options)||{})},experimentEnabled:source.backgroundExperiment===true,activityStatus:source.activityStatus||null,pageMode:source.pageMode||null,recentWaitReason:source.recentWaitReason||null,counters:{storeCount:tasks.length,observedCount:tasks.reduce((n,t)=>n+t.observedCount,0),discoveredCount:tasks.reduce((n,t)=>n+(t.discoveredCount||0),0),erpReadyCount:tasks.reduce((n,t)=>n+(t.erpReadyCount||0),0),labelHitCount:tasks.reduce((n,t)=>n+(t.labelHitCount||0),0),acceptedCount:(source.qualifiedSkuIds||[]).length,unresolvedErpCount:batchUnresolvedErpCount(source),unknownLegacyCount:totals.unknown||0,decisions:totals},lastProgressAt:source.lastProgressAt||null,lastNewSkuAt:source.lastNewSkuAt||null,lastDiscoveryAt:source.lastDiscoveryAt||null,lastErpReadyAt:source.lastErpReadyAt||null,lastLabelHitAt:source.lastLabelHitAt||null,lastAcceptedAt:source.lastAcceptedAt||null,tasks,browser,events:(source.diagnosticEvents||[]).slice(-120)}};
         }
         case "categoryDeleteBatch": {
           const id=String(m.batchId||"");

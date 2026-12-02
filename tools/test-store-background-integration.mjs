@@ -439,4 +439,11 @@ assert.equal((await categoryRequest({type:'categoryStop',batchId:boundSkipped.ba
 const boundStopped=await categoryRequest({type:'categoryStop',batchId:boundSkipped.batch.id},boundSenderCat2);
 assert.equal(boundStopped.ok,true,'bound active category tab can stop batch');
 assert.equal(boundStopped.batch.status,'stopped');
+const segmentHud=await categoryRequest({type:'categoryStart',urls:[hudUrl1],targetCount:10,pageMinCny:100,pageMaxCny:300,priceSegmentWidth:100,confirmArchiveOverflow:true});
+assert.equal(segmentHud.ok,true);
+assert.equal((await categoryRequest({type:'categorySkipSegment',batchId:segmentHud.batch.id},wrongTabSender)).ok,false,'unbound tab cannot skip price segment');
+const skippedSegment=await categoryRequest({type:'categorySkipSegment',batchId:segmentHud.batch.id},{tab:{id:segmentHud.batch.tabId,url:segmentHud.batch.stores[0].pageUrl}});
+assert.equal(skippedSegment.ok,true,'bound HUD can skip price segment');
+assert.equal(skippedSegment.batch.stores[0].priceSegments[0].state,'deferred');
+assert.equal(skippedSegment.batch.stores[0].priceSegmentIndex,1);
 console.log("Store and category background integration tests passed.");
