@@ -12,21 +12,61 @@
     {"name":"CEL Economy Premium Big","minValue":7000,"maxValue":250000,"minWeightExclusive":5,"maxWeight":25,"maxBillable":80,"maxSum":310,"maxSide":150,"usesVolume":true,"rate":25.8,"fixed":69.7}
   ];
 
-  function number(value) {
-    let text = String(value ?? "").replace(/[¥￥₽%]/g, "").replace(/[\u00a0\u202f]/g, " ").trim();
+  // BEGIN GENERATED PRICING KERNEL
+  const DEFAULT_TARGET_PERCENT = 18;
+  const PRICING_CONSTANTS = Object.freeze({saleSpread:2.2, pricingFactor:0.97, autoFeeRate:0.04, labelFee:3});
+
+  function parsePrice(value) {
+    let text = String(value ?? "")
+      .replace(/[¥￥₽%]/g, "")
+      .replace(/[\u00a0\u202f]/g, " ")
+      .trim();
     const match = text.match(/-?[\d\s.,]+/);
-    if (!match) return 0;
+    if (!match) return null;
     text = match[0].replace(/\s+/g, "");
-    const comma = text.lastIndexOf(",");
-    const dot = text.lastIndexOf(".");
-    if (comma >= 0 && dot >= 0) {
-      const decimal = comma > dot ? "," : ".";
-      text = text.replace(new RegExp(`\\${decimal === "," ? "." : ","}`, "g"), "").replace(decimal, ".");
-    } else if (/^-?\d{1,3}(,\d{3})+$/.test(text)) text = text.replace(/,/g, "");
-    else if (comma >= 0) text = text.replace(",", ".");
+    const lastComma = text.lastIndexOf(",");
+    const lastDot = text.lastIndexOf(".");
+    if (lastComma >= 0 && lastDot >= 0) {
+      const decimalMark = lastComma > lastDot ? "," : ".";
+      text = text
+        .replace(new RegExp(`\\${decimalMark === "," ? "." : ","}`, "g"), "")
+        .replace(decimalMark, ".");
+    } else if (/^-?\d{1,3}(,\d{3})+$/.test(text)) {
+      text = text.replace(/,/g, "");
+    } else if (lastComma >= 0) {
+      text = text.replace(",", ".");
+    }
     const result = Number(text);
-    return Number.isFinite(result) ? result : 0;
+    return Number.isFinite(result) && /\d/.test(text) ? result : null;
   }
+  function number(value) { return parsePrice(value) ?? 0; }
+
+  function purchaseCeiling(calculation, freight, targetMargin=DEFAULT_TARGET_PERCENT/100) {
+    if (!calculation || !Number.isFinite(calculation.quote) || calculation.quote <= 0 || !Number.isFinite(freight) || freight < 0 || !Number.isFinite(targetMargin) || targetMargin < 0 || targetMargin > 1) return null;
+    const ceiling = (calculation.quote-calculation.autoFee-calculation.labelFee-calculation.platform)/(1+targetMargin)-freight;
+    return Number.isFinite(ceiling) ? Math.max(0,Math.floor((ceiling+1e-9)*100)/100) : null;
+  }
+
+  function calc(row) {
+    const green = number(row.green);
+    const black = number(row.black);
+    const rate = number(row.commission) / 100;
+    const cost = number(row.cost);
+    const freight = number(row.freight);
+    const trueSale = (black - green) * PRICING_CONSTANTS.saleSpread + black;
+    const manualFactor = String(row.factorOverride ?? "").trim() === "" ? null : number(row.factorOverride);
+    const pricingFactor = manualFactor && manualFactor > 0 ? manualFactor : PRICING_CONSTANTS.pricingFactor;
+    const autoQuote = trueSale * pricingFactor;
+    const manualQuote = String(row.quoteOverride ?? "").trim() === "" ? null : number(row.quoteOverride);
+    const quote = manualQuote && manualQuote > 0 ? manualQuote : autoQuote;
+    const autoFee = quote * PRICING_CONSTANTS.autoFeeRate;
+    const labelFee = PRICING_CONSTANTS.labelFee;
+    const platform = quote * rate;
+    const profit = quote - cost - freight - labelFee - platform - autoFee;
+    const margin = cost + freight > 0 ? profit / (cost + freight) : null;
+    return { trueSale, pricingFactor, autoQuote, quote, autoFee, labelFee, platform, profit, margin };
+  }
+  // END GENERATED PRICING KERNEL
 
   function round2(value) {
     return Number(Number(value).toFixed(2));
@@ -109,21 +149,17 @@
     return available[0] || { price: 0, route: "", sale, billableWeight: 0 };
   }
 
-  function calculateMaxPurchaseCost({ greenPrice, blackPrice, commission, freight, targetMargin = 0.18 }) {
+  function calculateMaxPurchaseCost({ greenPrice, blackPrice, commission, freight, targetMargin = DEFAULT_TARGET_PERCENT/100 }) {
     const green = number(greenPrice);
     const black = number(blackPrice);
     const commissionRate = number(commission) / 100;
     const freightCost = number(freight);
     const margin = number(targetMargin);
-    if (!(green > 0) || !(black > 0) || !(commissionRate > 0) || !(freightCost > 0) || !(margin >= 0)) return null;
-    const trueSale = (black - green) * 2.2 + black;
-    const pricingFactor = 0.97;
-    const quote = trueSale * pricingFactor;
-    const autoFee = quote * 0.04;
-    const labelFee = 3;
-    const platformFee = quote * commissionRate;
-    const netBeforePurchaseAndFreight = quote - labelFee - platformFee - autoFee;
-    const rawMaxPurchaseCost = netBeforePurchaseAndFreight / (1 + margin) - freightCost;
+    if (!(green > 0) || !(black > 0) || !(commissionRate > 0) || !(freightCost > 0) || !(margin >= 0&&margin<=1)) return null;
+    const calculation=calc({green,black,commission,freight:freightCost,cost:0});
+    const {trueSale,pricingFactor,quote,autoFee,labelFee,platform:platformFee}=calculation;
+    const ceiling=purchaseCeiling(calculation,freightCost,margin);
+    if(ceiling===null)return null;
     return {
       trueSale: round2(trueSale),
       pricingFactor,
@@ -132,7 +168,7 @@
       labelFee,
       platformFee: round2(platformFee),
       targetMargin: margin,
-      maxPurchaseCost: Math.max(0, floor2(rawMaxPurchaseCost)),
+      maxPurchaseCost: ceiling,
     };
   }
 
@@ -186,7 +222,7 @@
       blackPrice: originalBlackPrice,
       commission: base.selectedCommission,
       freight: base.internationalFreight,
-      targetMargin: 0.18,
+      targetMargin: DEFAULT_TARGET_PERCENT/100,
     });
     if (!calculation) throw new Error("无法计算18%利润率最高采购成本");
     return {

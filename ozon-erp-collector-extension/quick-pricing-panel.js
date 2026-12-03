@@ -6,10 +6,14 @@
   const safeOzonUrl=raw=>{try{const u=new URL(raw||'');return u.protocol==='https:'&&u.hostname==='www.ozon.ru'&&u.pathname.startsWith('/product/')&&!u.username&&!u.password?u.href:''}catch{return ''}};
   function create(root,adapter){
     root.classList.add('qp-panel');
-    root.innerHTML='<div class="qp-head-zone"><div class="qp-header"><h2>单品快速核价</h2><button type="button" data-qp="refresh">刷新核价</button></div><div class="qp-head-card"><button type="button" class="qp-thumb-btn" data-qp="thumb" title="点击放大主图扫码找同款" hidden></button><div class="qp-current" data-qp="title">请在左侧选择商品</div></div><div class="qp-link-row"><a data-qp="link" target="_blank" rel="noopener noreferrer" hidden>打开 Ozon 商品页 ↗</a><button type="button" class="qp-test-btn" data-qp="fetchBlack" hidden>读取同源黑标价（测试）</button></div><div class="qp-prefill" data-qp="prefill" hidden></div></div><div class="qp-body-zone"><div class="qp-margin" data-qp="margin" aria-live="polite"></div><div class="qp-result" data-qp="result"></div><label class="qp-choice">核价记录<select data-qp="row" aria-label="核价记录"></select></label><div class="qp-fields"></div><p data-qp="message" role="status" class="qp-message">请选择待处理商品</p><p class="qp-hint">使用原核价规则；调整定价或系数后，请重新确认运费。实际采购成本和货源由人工核实。</p></div><div class="qp-foot-zone"><div class="qp-actions"><button data-qp="approve" type="button" class="qp-primary">保存并标记已复核</button><button data-qp="save" type="button">保存核价</button><button data-qp="next" type="button">下一件 →</button><button data-qp="reject" type="button" class="qp-reject">淘汰</button></div></div>';
+    root.innerHTML='<div class="qp-head-zone"><div class="qp-header"><h2>单品快速核价</h2><button type="button" data-qp="refresh">刷新核价</button></div><div class="qp-head-card"><button type="button" class="qp-thumb-btn" data-qp="thumb" title="点击放大主图扫码找同款" hidden></button><div class="qp-current" data-qp="title">请在左侧选择商品</div></div><div class="qp-link-row"><a data-qp="link" target="_blank" rel="noopener noreferrer" hidden>打开 Ozon 商品页 ↗</a><button type="button" class="qp-test-btn" data-qp="fetchBlack" hidden>读取同源黑标价（测试）</button></div><div class="qp-prefill" data-qp="prefill" hidden></div></div><div class="qp-body-zone"><div class="qp-margin" data-qp="margin" aria-live="polite"></div><div class="qp-result" data-qp="result"></div><div class="qp-target-rule" data-qp="targetRule" hidden><label>目标利润率 <input data-qp="targetPercent" aria-label="目标利润率（百分比）" type="number" min="0" max="100" step="0.01"> %</label><button type="button" data-qp="saveTarget">保存规则</button><small data-qp="targetStatus" role="status"></small></div><label class="qp-choice">核价记录<select data-qp="row" aria-label="核价记录"></select></label><div class="qp-fields"></div><p data-qp="message" role="status" class="qp-message">请选择待处理商品</p><p class="qp-hint">使用原核价规则；调整定价或系数后，请重新确认运费。实际采购成本和货源由人工核实。</p></div><div class="qp-foot-zone"><div class="qp-actions"><button data-qp="approve" type="button" class="qp-primary">保存并标记已复核</button><button data-qp="save" type="button">保存核价</button><button data-qp="next" type="button">下一件 →</button><button data-qp="reject" type="button" class="qp-reject">淘汰</button></div></div>';
     const q=key=>root.querySelector(`[data-qp="${key}"]`), inputs={};
     for(const [key,label] of fields){const l=document.createElement('label');l.textContent=label;const el=document.createElement(key==='note'?'textarea':'input');el.dataset.field=key;el.setAttribute('aria-label',label);el.maxLength=key==='source'||key==='note'?4000:240;if(key!=='source'&&key!=='note')el.inputMode='decimal';l.append(el);root.querySelector('.qp-fields').append(l);inputs[key]=el;el.addEventListener('input',updateResult);if(key==='quoteOverride'){const box=document.createElement('div');box.className='qp-price';box.dataset.qp='price';box.setAttribute('aria-live','polite');root.querySelector('.qp-fields').append(box)}}
     let product=null,base=null,rows=[],busy=false,seq=0,fetchSeq=0,disposed=false,timer=null,inFlight=null,isDraft=false,draftOperationId=null,prefillInfo=null,fetchingBlack=false,sourceUrlNote='';
+    let previewPercent=adapter.math.DEFAULT_TARGET_PERCENT;
+    q('targetRule').hidden=!adapter.rule;
+    const ruleController=adapter.rule?adapter.math.bindTargetRule({input:q('targetPercent'),button:q('saveTarget'),status:q('targetStatus'),rule:adapter.rule,onChange:value=>{if(!disposed){previewPercent=value; if(isDraft&&product&&prefillInfo)prefillInfo=core.prefillFromPoolItem(product,adapter.taskPricing||scope.OzonTaskPricingCore,value/100);updateResult();}}}):null;
+    const loadRule=()=>{if(!disposed)void ruleController?.refresh()};
     const scheduleTimer=(...args)=>typeof scope.setTimeout==='function'?scope.setTimeout(...args):typeof setTimeout==='function'?setTimeout(...args):0;
     const cancelTimer=id=>typeof scope.clearTimeout==='function'?scope.clearTimeout(id):typeof clearTimeout==='function'?clearTimeout(id):undefined;
     function schedulePoll(){if(timer!==null){cancelTimer(timer);timer=null}if(disposed||!product)return;const delay=base&&!isDraft?15000:2000;timer=scheduleTimer(()=>{timer=null;if(!disposed&&document.visibilityState==='visible')void refresh();else schedulePoll()},delay)}
@@ -38,7 +42,8 @@
       el.replaceChildren(...children);
     }
     function updateResult(){
-      const value=base?core.evaluate({...base,...draft()},adapter.math):null;
+      const target=previewPercent/100;
+      const value=base?core.evaluate({...base,...draft()},adapter.math,target):null;
       const price=q('price'),summary=value?.price;
       const label=document.createElement('span');label.className='qp-price-label';label.textContent='定价';
       const amount=document.createElement('strong');amount.className='qp-price-amount';amount.textContent=summary?money(summary.quote):'—';
@@ -49,7 +54,7 @@
       if(hasCeiling||hasFloor){
         resultEl.dataset.mode=hasCeiling?'ceiling':'floor';
         const main=document.createElement('div');main.className='qp-ceiling-main';
-        const cLabel=document.createElement('span');cLabel.className='qp-ceiling-label';cLabel.textContent=hasCeiling?'18% 目标采购上限':'保底参考（黑标=绿标）18% 上限';
+        const cLabel=document.createElement('span');cLabel.className='qp-ceiling-label';cLabel.textContent=hasCeiling?`${previewPercent}% 目标采购上限`:`保底参考（黑标=绿标）${previewPercent}% 上限`;
         const cAmount=document.createElement('strong');cAmount.className='qp-ceiling-amount';cAmount.textContent=money(hasCeiling?value.maxCost:prefillInfo.floorMaxCost);
         main.append(cLabel,cAmount);resultNodes.push(main);
       }else{resultEl.dataset.mode='empty'}
@@ -98,7 +103,7 @@
       updateResult();
     }
     function buildDraftFromProduct(item){
-      prefillInfo=core.prefillFromPoolItem(item,adapter.taskPricing||scope.OzonTaskPricingCore);
+      prefillInfo=core.prefillFromPoolItem(item,adapter.taskPricing||scope.OzonTaskPricingCore,previewPercent/100);
       return {id:'',sku:item.sku,link:item.link||'',green:prefillInfo.green,black:'',commission:prefillInfo.commission,freight:prefillInfo.freight,cost:'',factorOverride:'',quoteOverride:'',source:'',note:''};
     }
     async function refresh(manual=false,force=false){
@@ -163,7 +168,7 @@
     }
     async function persist(approve){
       if(busy||fetchingBlack||!base||!product)return;
-      const values=draft(),value=core.evaluate({...base,...values},adapter.math);
+      const values=draft(),value=core.evaluate({...base,...values},adapter.math,previewPercent/100);
       if(approve&&(!value.complete||product.blocked))return;
       if(isDraft&&(!value.price||typeof adapter.create!=='function'))return;
       const selected=product,savedBase=base,wasDraft=isDraft,startedAt=typeof performance!=='undefined'?performance.now():Date.now();busy=true;seq++;updateResult();notify(wasDraft?'正在新建并保存核价…':'正在保存核价…');let pricingSaved=false;
@@ -183,7 +188,7 @@
     }
     async function reject(){if(!product||busy||fetchingBlack)return;const selected=product;if(!confirm(`确认淘汰 SKU ${selected.sku}？商品仍保留历史记录。${dirty()?' 未保存的核价修改将放弃。':''}`))return;busy=true;seq++;updateResult();try{await adapter.status(selected,'rejected');setBase(base,isDraft);notify('已标记淘汰。');busy=false;updateResult();adapter.advance(selected)}catch(e){notify('淘汰未确认：'+(e.message||e),true)}finally{busy=false;updateResult()}}
     q('refresh').addEventListener('click',()=>void refresh(true));q('save').addEventListener('click',()=>void persist(false));q('approve').addEventListener('click',()=>void persist(true));q('reject').addEventListener('click',()=>void reject());q('next').addEventListener('click',()=>adapter.advance(product));q('fetchBlack')?.addEventListener('click',()=>void fetchBlackPrice());q('thumb')?.addEventListener('click',()=>{if(product)adapter.openImage?.(product)});
-    const focus=()=>{if(document.visibilityState==='visible')void refresh()};const onPushed=e=>{if(disposed||!product)return;const pushedSku=e?.detail?.sku;if(pushedSku&&String(pushedSku)!==String(product.sku))return;void refresh(false,true)};window.addEventListener('focus',focus);window.addEventListener('storage',focus);window.addEventListener('ozon-pricing-pushed',onPushed);document.addEventListener('visibilitychange',focus);showProduct();
+    const focus=()=>{if(document.visibilityState==='visible'){void refresh();void loadRule()}};const onPushed=e=>{if(disposed||!product)return;const pushedSku=e?.detail?.sku;if(pushedSku&&String(pushedSku)!==String(product.sku))return;void refresh(false,true)};window.addEventListener('focus',focus);window.addEventListener('storage',focus);window.addEventListener('ozon-pricing-pushed',onPushed);document.addEventListener('visibilitychange',focus);showProduct();void loadRule();
     return {select,refresh,get selectedSku(){return product?.sku||''},dispose(){disposed=true;seq++;fetchSeq++;if(timer!==null){cancelTimer(timer);timer=null}window.removeEventListener('focus',focus);window.removeEventListener('storage',focus);window.removeEventListener('ozon-pricing-pushed',onPushed);document.removeEventListener('visibilitychange',focus)}};
   }
   scope.OzonQuickPricingPanel=Object.freeze({create});

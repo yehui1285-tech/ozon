@@ -24,6 +24,7 @@ try {
   compare('lib/ozon-pool/product-pool-core.js','ozon-erp-collector-extension/product-pool-core.js');
   compare('lib/ozon-pool/quick-pricing-core.js','ozon-erp-collector-extension/quick-pricing-core.js');
   compare('lib/ozon-pool/quick-pricing-panel.js','ozon-erp-collector-extension/quick-pricing-panel.js');
+  compare('lib/ozon-pool/task-pricing-core.js','ozon-erp-collector-extension/task-pricing-core.js');
   compare('app/ozon/pool/quick-pricing-panel.css','ozon-erp-collector-extension/quick-pricing-panel.css');
   compare('lib/ozon/pricing-core.js','web-src/pricing-core.js');
   compare('lib/ozon-pool/pricing-core.js','web-src/pricing-core.js','\n;globalThis.OzonQuickPricingMath=OzonPricingCore;\n');
@@ -32,7 +33,7 @@ try {
   const wbCheck=()=>spawnSync(process.execPath,[path.join(dest,'scripts/check-ozon-shared-core.mjs')],{encoding:'utf8',env:{...process.env,OZON_ROOT:root}});
   assert.equal(wbCheck().status,0,'Workbench build gate validates both lock and source');
   const lock='lib/ozon/shared-core-lock.json'; const manifest=JSON.parse(get(lock));
-  assert.equal(manifest.entries.length,9);assert.equal(manifest.schemaVersion,1);
+  assert.equal(manifest.entries.length,10);assert.equal(manifest.schemaVersion,1);
   const target='lib/ozon-pool/category-core.js';
   const old=get(target);fs.writeFileSync(path.join(dest,target),old.replace(/\n/g,'\r\n'));
   assert.equal(run('--check').status,0,'CRLF checkout is equivalent');
@@ -47,5 +48,5 @@ try {
     const actual=spawnSync(process.execPath,[path.join(root,'tools/sync-workbench-core.mjs'),'--workbench',process.env.OZON_WORKBENCH_ROOT,'--check'],{encoding:'utf8'});
     assert.equal(actual.status,0,actual.stderr);console.log(actual.stdout.trim());
   }
-  console.log('Workbench core sync: all nine destinations, thin wrapper, CRLF, non-mutating drift check and lock repair passed.');
+  console.log('Workbench core sync: all ten destinations, thin wrapper, CRLF, non-mutating drift check and lock repair passed.');
 } finally { fs.rmSync(dest,{recursive:true,force:true}); }

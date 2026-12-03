@@ -223,6 +223,14 @@ assert.deepEqual(batchQueue.tasks[0].ozon.commissions, [12, 14, 18]);
 assert.equal(batchQueue.tasks[0].ozon.selectedCommission, 14);
 assert.equal(batchQueue.tasks[0].ozon.lengthMm, 1300);
 assert.equal(batchQueue.tasks[0].ozon.weightG, 3000);
+// A price uses thousands grouping; quantities and dimensions retain legacy numeric semantics.
+const lexicalStores=structuredClone(batchStores);
+Object.assign(lexicalStores.hj025.products['3258064058'],{price:'1,500',monthlySales:'1,500',weight:'1,500kg',dimensions:'1,500 x 20 x 30mm'});
+const lexicalQueue=core.buildBatchTaskQueue({batch,stores:lexicalStores,createdAt:'2026-08-15T04:00:00.000Z'});
+assert.equal(lexicalQueue.tasks[0].ozon.pagePrice,1500);
+assert.equal(lexicalQueue.tasks[0].ozon.monthlySales,1.5);
+assert.equal(lexicalQueue.tasks[0].ozon.weightG,1500);
+assert.equal(lexicalQueue.tasks[0].ozon.lengthMm,1.5);
 
 const riskBatchStores = {
   hj025: {
@@ -378,7 +386,7 @@ assert.match(batchHtmlSource, /id="shippingRisks"/);
 assert.match(batchHtmlSource, /禁运与运输限制复核/);
 
 const manifest = JSON.parse(fs.readFileSync(new URL("../ozon-erp-collector-extension/manifest.json", import.meta.url), "utf8"));
-assert.equal(manifest.version, "0.7.8");
+assert.equal(manifest.version, "0.7.9");
 assert.match(scannerSource, /left:18px;bottom:18px/);
 assert.match(scannerSource, /ozonStoreHudPosV1/);
 assert.match(scannerSource, /ozonStoreHudCollapsedV1/);

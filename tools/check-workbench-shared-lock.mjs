@@ -10,7 +10,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const lockPath=path.join(root,'lib/ozon/shared-core-lock.json');
 const read=file=>fs.readFileSync(file,'utf8').replace(/\r\n/g,'\n');
 const hash=text=>createHash('sha256').update(text,'utf8').digest('hex');
-const names=['store-scanner-core.js','category-core.js','product-pool-core.js','quick-pricing-core.js','quick-pricing-panel.js'];
+const names=['store-scanner-core.js','category-core.js','product-pool-core.js','quick-pricing-core.js','quick-pricing-panel.js','task-pricing-core.js'];
 const expected=new Map([
   ...names.map(name=>[`lib/ozon-pool/${name}`,{source:`ozon-erp-collector-extension/${name}`,wrapper:null}]),
   ['app/ozon/pool/quick-pricing-panel.css',{source:'ozon-erp-collector-extension/quick-pricing-panel.css',wrapper:null}],
@@ -38,4 +38,4 @@ if(process.env.OZON_ROOT){
   const result=spawnSync(process.execPath,[path.join(ozon,'tools/sync-workbench-core.mjs'),'--workbench',root,'--check'],{stdio:'inherit'});
   if(result.status!==0)throw Error('Ozon source checkout comparison failed.');
 }
-console.log('Ozon shared-core lock check passed (9 destinations).');
+console.log(`Ozon shared-core lock check passed (${expected.size} destinations).`);

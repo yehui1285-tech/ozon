@@ -4,6 +4,8 @@ $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
   node tools/sync-freight-rules.mjs
+  node tools/sync-pricing-kernel.mjs
+  if ($LASTEXITCODE -ne 0) { throw "Pricing kernel sync failed" }
   node tools/build-web.mjs
   & "$PSScriptRoot\verify-project.ps1"
 

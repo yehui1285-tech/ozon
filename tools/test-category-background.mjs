@@ -7,7 +7,7 @@ let created = [], reloads=0, sentMessages=[], debuggerCommands=[], debuggerAttac
 const storage = { async get(k) { return k ? { ...(data[k] ? { [k]: data[k] } : {}) } : { ...data }; }, async set(v) { Object.assign(data, v); }, async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete data[key]; } };
 let declaredDebugger=true;
 const chrome = {
-  runtime:{getManifest:()=>({version:'0.7.8',permissions:declaredDebugger?['debugger']:[]})},
+  runtime:{getManifest:()=>({version:'0.7.9',permissions:declaredDebugger?['debugger']:[]})},
   storage: { local: storage,session:{async get(k){return {[k]:sessionData[k]}},async set(v){Object.assign(sessionData,v)},async remove(k){delete sessionData[k]}} },
   alarms:{async get(n){return alarms.get(n)},async create(n,o){alarms.set(n,o)},async clear(n){alarms.delete(n)}},
   tabs: {
@@ -966,7 +966,7 @@ const hudSample = await runner.handle({
   products: [{ sku: '77001', name: 'HudItem', link: 'https://www.ozon.ru/product/p-77001', price: '120', qualified: true, shippingRisk: { type: 'clear' } }]
 }, { tab: { id: batch.tabId, url: batch.stores[0].pageUrl } });
 assert.equal(hudSample.ok, true);
-assert.equal(hudSample.hud.version, '0.7.8');
+assert.equal(hudSample.hud.version, '0.7.9');
 assert.equal(hudSample.hud.categoryIndex, 1);
 assert.equal(hudSample.hud.categoryTotal, 2);
 assert.equal(hudSample.hud.qualified, 1);
@@ -1475,8 +1475,8 @@ for (let step = 0; step < 52; step++) {
   assert.equal(res.ok, true);
 }
 const perfDiag = (await runner.handle({ type: 'categoryDiagnostic', batchId: perfBatch.id })).diagnostic;
-assert.equal(perfDiag.version, '1.90');
-assert.equal(perfDiag.extensionVersion, '0.7.8');
+assert.equal(perfDiag.version, '1.91');
+assert.equal(perfDiag.extensionVersion, '0.7.9');
 assert.ok(perfDiag.perf, 'diagnostic exports perf summary');
 assert.equal(perfDiag.perf.samples, 52);
 assert.ok(perfDiag.perf.save.count === 52 && Number.isFinite(perfDiag.perf.save.avgMs) && perfDiag.perf.save.maxMs >= perfDiag.perf.save.avgMs);

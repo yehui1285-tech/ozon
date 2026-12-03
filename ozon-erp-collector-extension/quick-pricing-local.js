@@ -37,7 +37,7 @@
     return response;
   }
   let order=[],beforeAdvance=null;
-  const panel=globalThis.OzonQuickPricingPanel.create(root,{math:OzonPricingCore,taskPricing:globalThis.OzonTaskPricingCore,normalizeImageUrl:poolCore.normalizeImageUrl,
+  const panel=globalThis.OzonQuickPricingPanel.create(root,{math:OzonPricingCore,rule:OzonPricingCore.localTargetRule(localStorage),taskPricing:globalThis.OzonTaskPricingCore,normalizeImageUrl:poolCore.normalizeImageUrl,
     openImage:p=>globalThis.ozonOpenPoolImageLightbox?.(p),
     load:async sku=>quick.rowsForSku(readDraft().payload.rows,sku),save:saveRow,create:createRow,fetchBlackPrice,
     selection:p=>{for(const row of document.querySelectorAll('#rows tr'))row.classList.toggle('qp-selected',!!p&&row.dataset.sku===p.sku)},

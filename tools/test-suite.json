@@ -1,6 +1,7 @@
 [
   { "name": "build-web-check", "args": ["tools/build-web.mjs", "--check"] },
   { "name": "sync-freight-check", "args": ["tools/sync-freight-rules.mjs", "--check"] },
+  { "name": "sync-pricing-kernel-check", "args": ["tools/sync-pricing-kernel.mjs", "--check"] },
   { "name": "build-eol", "args": ["tools/test-build-eol.mjs"] },
   { "name": "workbench-core-sync", "args": ["tools/test-workbench-core-sync.mjs"] },
   { "name": "freight-rules", "args": ["tools/test-freight-rules.mjs"] },

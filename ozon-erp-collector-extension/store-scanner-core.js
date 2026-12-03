@@ -202,6 +202,33 @@
     return `"${text.replace(/"/g, '""')}"`;
   }
 
+  // BEGIN GENERATED PRICE PARSER
+  function parsePrice(value) {
+    let text = String(value ?? "")
+      .replace(/[¥￥₽%]/g, "")
+      .replace(/[\u00a0\u202f]/g, " ")
+      .trim();
+    const match = text.match(/-?[\d\s.,]+/);
+    if (!match) return null;
+    text = match[0].replace(/\s+/g, "");
+    const lastComma = text.lastIndexOf(",");
+    const lastDot = text.lastIndexOf(".");
+    if (lastComma >= 0 && lastDot >= 0) {
+      const decimalMark = lastComma > lastDot ? "," : ".";
+      text = text
+        .replace(new RegExp(`\\${decimalMark === "," ? "." : ","}`, "g"), "")
+        .replace(decimalMark, ".");
+    } else if (/^-?\d{1,3}(,\d{3})+$/.test(text)) {
+      text = text.replace(/,/g, "");
+    } else if (lastComma >= 0) {
+      text = text.replace(",", ".");
+    }
+    const result = Number(text);
+    return Number.isFinite(result) && /\d/.test(text) ? result : null;
+  }
+  function number(value) { return parsePrice(value) ?? 0; }
+  // END GENERATED PRICE PARSER
+
   function numericValue(value) {
     let text = cleanText(value).replace(/[¥￥₽%]/g, "").replace(/[\u00a0\u202f]/g, " ");
     const match = text.match(/-?[\d\s.,]+/);
@@ -381,8 +408,8 @@
     const tasks = batchProductRows(batch, stores)
       .filter((entry) => entry.product && productAllowedForTaskQueue(entry.product))
       .map(({ task, saved, storeIndex, productIndex, product }) => {
-        const pagePrice = numericValue(product.price);
-        const competitorPrice = /无|暂无|没有跟卖|^[-—]+$/i.test(cleanText(product.competitor)) ? null : numericValue(product.competitor);
+        const pagePrice = parsePrice(product.price);
+        const competitorPrice = /无|暂无|没有跟卖|^[-—]+$/i.test(cleanText(product.competitor)) ? null : parsePrice(product.competitor);
         const effectiveGreenPrice = [pagePrice, competitorPrice]
           .filter((entry) => Number(entry) > 0)
           .sort((a, b) => a - b)[0] ?? null;

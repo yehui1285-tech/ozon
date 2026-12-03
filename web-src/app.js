@@ -19,6 +19,7 @@ const routes = [
     const REQUIRED_PRICING_LABELS = { green: "绿标价格", black: "黑标价格", commission: "佣金", cost: "采购成本", freight: "国际运费" };
     let rows = Array.from({ length: 1 }, (_, index) => emptyRow(index + 1));
     let bestFreight = null;
+    let pricingTargetPercent = OzonPricingCore.DEFAULT_TARGET_PERCENT;
     const yellowNavKeys = ["green", "black", "commission", "cost", "freight"];
     let pendingYellowFocus = null;
     let pricingDraftSaveTimer = null;
@@ -175,7 +176,7 @@ const routes = [
         row.index = i + 1;
         const c = calc(row);
         const showCalculated = hasPricingInput(row);
-        const marginClass = !showCalculated ? "" : c.margin === null ? "warn" : c.margin >= 0.18 ? "good" : "bad";
+        const marginClass = !showCalculated ? "" : c.margin === null ? "warn" : c.margin >= pricingTargetPercent/100 ? "good" : "bad";
         const profitClass = !showCalculated ? "" : c.profit >= 0 ? "good" : "bad";
         return `
           <tr>
@@ -195,7 +196,7 @@ const routes = [
             <td class="fixed money">${showCalculated ? money(c.labelFee) : ""}</td>
             <td class="calc money">${showCalculated ? money(c.platform) : ""}</td>
             <td class="calc money ${profitClass}">${showCalculated ? money(c.profit) : ""}</td>
-            <td class="calc percent ${marginClass}">${showCalculated ? pct(c.margin) : ""}</td>
+            <td class="calc percent target-margin ${marginClass}">${showCalculated ? pct(c.margin) : ""}</td>
             ${inputCell(row, "sku", "text", "optional")}
             ${inputCell(row, "link", "textarea", "optional link")}
             ${inputCell(row, "source", "text", "optional")}
@@ -404,7 +405,7 @@ const routes = [
       const filled = rows.filter(isCompleteRow);
       const calcs = filled.map(calc);
       const validMargins = calcs.filter((item) => item.margin !== null);
-      const ok = validMargins.filter((item) => item.margin >= 0.18).length;
+      const ok = validMargins.filter((item) => item.margin >= pricingTargetPercent/100).length;
       const totalProfit = calcs.reduce((sum, item) => sum + item.profit, 0);
       const avgMargin = validMargins.length ? validMargins.reduce((sum, item) => sum + item.margin, 0) / validMargins.length : null;
       $("filledRows").textContent = String(filled.length);
@@ -412,7 +413,7 @@ const routes = [
       $("totalProfit").textContent = money(totalProfit);
       $("totalProfit").className = totalProfit >= 0 ? "good" : "bad";
       $("avgMargin").textContent = pct(avgMargin);
-      $("avgMargin").className = avgMargin === null ? "" : avgMargin >= 0.18 ? "good" : "bad";
+      $("avgMargin").className = avgMargin === null ? "" : avgMargin >= pricingTargetPercent/100 ? "good" : "bad";
     }
 
     function freightInputs() {
@@ -501,7 +502,7 @@ const routes = [
     }
 
     function exportCsv() {
-      const headers = ["序号","绿标价格*","黑标价格*","佣金*","真实售价","自动生成不用填","定价低于真实售价","手动定价","系数","手动系数","采购成本*","国际运费*","贴单费","平台佣金","利润","利润率 ≥18%","SKU","跟卖链接","货源","备注"];
+      const headers = ["序号","绿标价格*","黑标价格*","佣金*","真实售价","自动生成不用填","定价低于真实售价","手动定价","系数","手动系数","采购成本*","国际运费*","贴单费","平台佣金","利润",`利润率 ≥${pricingTargetPercent}%`,"SKU","跟卖链接","货源","备注"];
       const body = rows.map((row) => {
         const c = calc(row);
         return [
@@ -631,7 +632,7 @@ const routes = [
       const validMargins = calcs.filter((item) => item.margin !== null);
       return {
         filledRows: filled.length,
-        okRows: validMargins.filter((item) => item.margin >= 0.18).length,
+        okRows: validMargins.filter((item) => item.margin >= pricingTargetPercent/100).length,
         totalProfit: calcs.reduce((sum, item) => sum + item.profit, 0),
         avgMargin: validMargins.length ? validMargins.reduce((sum, item) => sum + item.margin, 0) / validMargins.length : 0,
       };
@@ -1027,6 +1028,15 @@ const routes = [
     window.addEventListener("pagehide", savePricingDraft);
 
     $("appVersion").textContent = APP_VERSION;
+    if ($("pricingTargetInput")) {
+      const rule = OzonPricingCore.localTargetRule(localStorage);
+      const controller = OzonPricingCore.bindTargetRule({input:$("pricingTargetInput"),button:$("pricingTargetSave"),status:$("pricingTargetStatus"),rule,onChange:value=>{
+        pricingTargetPercent=value;$('pricingTargetHeader').textContent='利润率 ≥'+value+'%';
+        document.querySelectorAll('.target-margin').forEach((cell,i)=>{const row=rows[i], result=row&&calc(row);if(!row||!result||!hasPricingInput(row))return;cell.classList.toggle('good',result.margin!==null&&result.margin>=value/100);cell.classList.toggle('bad',result.margin!==null&&result.margin<value/100);});
+        renderSummary();
+      }});
+      window.addEventListener('focus',()=>controller.refresh());window.addEventListener('storage',()=>controller.refresh());
+    }
     loadSyncSettings();
     const restoredDraft = restorePricingDraft();
     renderRows();

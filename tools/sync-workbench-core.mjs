@@ -21,7 +21,7 @@ if (wb === fs.realpathSync(root) || !fs.existsSync(path.join(wb,'db/schema.ts'))
 const extension = 'ozon-erp-collector-extension/';
 const pool = 'lib/ozon-pool/';
 const mapping = [
-  ...['store-scanner-core.js','category-core.js','product-pool-core.js','quick-pricing-core.js','quick-pricing-panel.js'].map(name=>({source:extension+name,target:pool+name})),
+  ...['store-scanner-core.js','category-core.js','product-pool-core.js','quick-pricing-core.js','quick-pricing-panel.js','task-pricing-core.js'].map(name=>({source:extension+name,target:pool+name})),
   {source:extension+'quick-pricing-panel.css',target:'app/ozon/pool/quick-pricing-panel.css'},
   {source:'web-src/pricing-core.js',target:'lib/ozon/pricing-core.js'},
   {source:'web-src/pricing-core.js',target:pool+'pricing-core.js',wrapper:'OzonQuickPricingMath',suffix:'\n;globalThis.OzonQuickPricingMath=OzonPricingCore;\n'},

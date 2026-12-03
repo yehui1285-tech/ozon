@@ -67,3 +67,4 @@
 .qp-margin[data-tone=pass] .qp-margin-badge{background:#c5e8cc;color:#145329}
 .qp-margin[data-tone=under]{background:#fdf1f0;border-color:#eec7c3;color:#a7261e}
 .qp-margin[data-tone=under] .qp-margin-badge{background:#f8d2ce;color:#9c1f17}
+.qp-target-rule{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 0 8px;color:#475647;font-size:12px}.qp-target-rule[hidden]{display:none}.qp-target-rule label{display:flex;align-items:center;gap:4px;font-weight:600}.qp-target-rule input{width:68px;min-width:0;padding:5px 6px;border:1px solid #c4d1c1;border-radius:6px;background:#fff;color:#26372b;font:inherit}.qp-target-rule button{font-size:12px;padding:5px 8px;border:1px solid #c4d1c1;border-radius:6px;background:#f2f6f0;color:#29432e;cursor:pointer}.qp-target-rule button:disabled{opacity:.55;cursor:default}.qp-target-rule small{flex-basis:100%;color:#647360}

@@ -22,7 +22,7 @@
     return key !== 'commission' || amount <= 100;
   }
 
-  function evaluate(row, math, target=0.18) {
+  function evaluate(row, math, target=DEFAULT_TARGET_PERCENT/100) {
     row = row || {};
     const missing = required.filter(key => !validNumber(row,key,math));
     for (const key of ['factorOverride','quoteOverride']) if (text(row[key]) && !validNumber(row,key,math)) missing.push(key);
@@ -37,10 +37,7 @@
     // Procurement is the one field that can be absent while displaying the target ceiling.
     if (!missing.some(key => key !== 'cost')) {
       const calc=math.calc(row);
-      if (calc.quote > 0 && Number.isFinite(target) && target >= 0) {
-        const ceiling=(calc.quote-calc.autoFee-calc.labelFee-calc.platform)/(1+target)-math.number(row.freight);
-        maxCost=Math.max(0,Math.floor((ceiling+1e-9)*100)/100);
-      }
+      maxCost=math.purchaseCeiling(calc,math.number(row.freight),target);
       if (!missing.length && calc.quote>0 && Number.isFinite(calc.profit) && Number.isFinite(calc.margin)) result=calc;
     }
     return {complete:!!result,missing,result,maxCost,price,meetsTarget:!!result && result.margin>=target};
@@ -67,20 +64,34 @@
     event.preventDefault();return false;
   }
 
-  function parseNumber(value) {
-    let textValue = String(value ?? '').replace(/[¥￥₽%]/g, '').replace(/[\u00a0\u202f]/g, ' ').trim();
-    const match = textValue.match(/-?[\d\s.,]+/);
-    if (!match) return 0;
-    textValue = match[0].replace(/\s+/g, '');
-    const comma = textValue.lastIndexOf(','), dot = textValue.lastIndexOf('.');
-    if (comma >= 0 && dot >= 0) {
-      const dec = comma > dot ? ',' : '.';
-      textValue = textValue.replace(new RegExp(`\\${dec === ',' ? '.' : ','}`, 'g'), '').replace(dec, '.');
-    } else if (/^-?\d{1,3}(,\d{3})+$/.test(textValue)) textValue = textValue.replace(/,/g, '');
-    else if (comma >= 0) textValue = textValue.replace(',', '.');
-    const result = Number(textValue);
-    return Number.isFinite(result) ? result : 0;
+  // BEGIN GENERATED PRICE PARSER
+  const DEFAULT_TARGET_PERCENT = 18;
+  function parsePrice(value) {
+    let text = String(value ?? "")
+      .replace(/[¥￥₽%]/g, "")
+      .replace(/[\u00a0\u202f]/g, " ")
+      .trim();
+    const match = text.match(/-?[\d\s.,]+/);
+    if (!match) return null;
+    text = match[0].replace(/\s+/g, "");
+    const lastComma = text.lastIndexOf(",");
+    const lastDot = text.lastIndexOf(".");
+    if (lastComma >= 0 && lastDot >= 0) {
+      const decimalMark = lastComma > lastDot ? "," : ".";
+      text = text
+        .replace(new RegExp(`\\${decimalMark === "," ? "." : ","}`, "g"), "")
+        .replace(decimalMark, ".");
+    } else if (/^-?\d{1,3}(,\d{3})+$/.test(text)) {
+      text = text.replace(/,/g, "");
+    } else if (lastComma >= 0) {
+      text = text.replace(",", ".");
+    }
+    const result = Number(text);
+    return Number.isFinite(result) && /\d/.test(text) ? result : null;
   }
+  function number(value) { return parsePrice(value) ?? 0; }
+  // END GENERATED PRICE PARSER
+  const parseNumber = number;
 
   function parseCommissionsList(raw) {
     if (Array.isArray(raw)) return raw.map(parseNumber).filter(v => v > 0).slice(0, 3);
@@ -117,7 +128,7 @@
     return { weightKg, weightG };
   }
 
-  function prefillFromPoolItem(product, taskPricing = scope.OzonTaskPricingCore) {
+  function prefillFromPoolItem(product, taskPricing = scope.OzonTaskPricingCore, targetMargin=DEFAULT_TARGET_PERCENT/100) {
     const empty = (extra = {}) => ({
       available: false, currencyBlocked: false, green: '', commission: '', freight: '', freightRoute: '',
       source: 'none', pagePrice: '', competitorPrice: '', floorMaxCost: null, missing: [],
@@ -148,7 +159,7 @@
     if (!(freight.price > 0)) missing.push('国际运费');
     let floorMaxCost = null;
     if (effectiveGreen > 0 && commission > 0 && freight.price > 0 && taskPricing?.calculateMaxPurchaseCost) {
-      const calc = taskPricing.calculateMaxPurchaseCost({ greenPrice: effectiveGreen, blackPrice: effectiveGreen, commission, freight: freight.price, targetMargin: 0.18 });
+      const calc = taskPricing.calculateMaxPurchaseCost({ greenPrice: effectiveGreen, blackPrice: effectiveGreen, commission, freight: freight.price, targetMargin });
       if (calc) floorMaxCost = calc.maxPurchaseCost;
     }
     return {
